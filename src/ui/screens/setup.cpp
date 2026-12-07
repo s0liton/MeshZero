@@ -914,13 +914,11 @@ std::unique_ptr<Screen> page_position(App& app)
         f.back(), on_public, []() -> int64_t { return 300; }, []() { return std::string("5 min"); });
     f.back().about = "The least time between two smart broadcasts. On a public channel the firmware won't go below "
                      "5 minutes.";
-    // The radio firmware takes its first fix one interval after it starts,
-    // which, with running in the background off, is when MeshZero opens.
     f.push_back(MZ_INT("GPS update interval", gps_update_interval, 0, kMaxInterval, "s", ""));
     f.back().value_text = [](int64_t v) { return std::string(v >= kMaxInterval ? "at boot only" : ""); };
     f.back().help_text  = [m]() {
         return std::string("0 = default (") + (router_role(m->config.device.role) ? "24 h" : "2 min") +
-               "). First fix after opening waits this long";
+               ")";
     };
     f.back().about = "How often the GPS takes a new fix. Shorter keeps your position fresher but uses more power.";
     f.push_back(f_header("Fixed position"));
