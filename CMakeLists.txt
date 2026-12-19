@@ -50,6 +50,7 @@ target_compile_options(mz_common PRIVATE -Wall -Wextra)
 # ------------------------------------------------------------------ daemon
 add_executable(meshzerod
     src/daemon/ble.cpp
+    src/daemon/bleradio.cpp
     src/daemon/hw.cpp
     src/daemon/main.cpp)
 target_link_libraries(meshzerod PRIVATE mz_common)
@@ -137,6 +138,9 @@ if(MESHZERO_BUILD_TESTS)
         if(_mz_no_dbus_fast EQUAL 0 AND MESHZERO_SDBUS_INCLUDE AND MESHZERO_SDBUS_LIBRARY)
             add_test(NAME bluetooth COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bluetooth.py" "$<TARGET_FILE:meshzerod>")
+            # A radio reached over Bluetooth, the same way (also takes dbus-run-session).
+            add_test(NAME bleradio COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bleradio.py" "$<TARGET_FILE:meshzerod>")
         endif()
     endif()
 endif()
