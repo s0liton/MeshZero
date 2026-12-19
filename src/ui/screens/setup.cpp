@@ -1867,9 +1867,15 @@ public:
 
         // Until the radio has answered once, the pages of its settings have
         // nothing to show. What belongs to the service is all there is to set.
+        // First of all, which radio: the rest of this page is about that one.
         const bool have = mesh.ever_ready();
+        header("Radio");
+        entry("Radio", mesh.external_radio() ? (mesh.ext_name.empty() ? "Bluetooth" : mesh.ext_name) : "LoRa cap",
+              "Which radio MeshZero uses: the LoRa cap, or a Meshtastic radio with Bluetooth, such as a Heltec or a "
+              "T-Beam, used instead of the cap. The cap is then left alone for other apps. Each radio keeps its own "
+              "settings, nodes and messages.",
+              [a]() { a->push(make_ext_radio(*a)); });
         if (have) {
-            header("Radio");
             entry("Region", region_name(mesh.config.lora.region), kRegionAbout,
                   [a]() { a->push(make_region_picker(*a, false)); });
             entry("LoRa radio", mesh.preset_name() + (mesh.config.lora.override_frequency != 0 ? ", fixed freq" : ""),
@@ -1896,11 +1902,11 @@ public:
                       "Scans a channel QR code with the camera to add its channels, or to switch to its setup. You're "
                       "asked before anything changes.",
                       when_ready([a]() { scan_channel_code(a); }));
-        }
-        entry("Community setups", "experimental",
-              "Setups that local communities use instead of an official preset. Picking one shows what it holds and "
-              "asks before anything changes.",
-              when_ready([a]() { pick_community_setup(a); }));
+            }
+            entry("Community setups", "experimental",
+                  "Setups that local communities use instead of an official preset. Picking one shows what it holds and "
+                  "asks before anything changes.",
+                  when_ready([a]() { pick_community_setup(a); }));
         }
         if (have) {
             header("This node");
@@ -1920,13 +1926,7 @@ public:
                   "Mesh over the local network, and the radio's time and log servers. Wi-Fi is set up in the system.",
                   open(page_network));
             entry("Security", "", "This node's public key, remote admin options and debug logging.", open(page_security));
-        } else {
-            header("Radio");
         }
-        entry("Radio", mesh.external_radio() ? (mesh.ext_name.empty() ? "Bluetooth" : mesh.ext_name) : "LoRa cap",
-              "Which radio MeshZero uses: the LoRa cap, or a Meshtastic radio with Bluetooth, such as a Heltec or a "
-              "T-Beam, used instead of the cap. The cap is then left alone for other apps.",
-              [a]() { a->push(make_ext_radio(*a)); });
         entry("Run in background", mesh.background == 1 ? "on" : "off",
               "Keeps the radio on when MeshZero is closed, to receive messages and relay for the mesh. While it's "
               "on, other LoRa apps can't use the cap.",

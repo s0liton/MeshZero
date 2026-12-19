@@ -29,6 +29,8 @@ from meshtastic.protobuf import mesh_pb2, portnums_pb2
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RADIO_PORT = 4455
 API_PORT = 4456
+CAP_PORT = 4457   # where the service looks for the LoRa cap's radio
+CAP_NODE = 0x4D5A0002
 SERVICE = "6ba1b218-15a8-461f-9fa8-5dcae273eafd"
 TORADIO = "f75c76d2-129e-4dad-a1dd-7866124401e7"
 FROMRADIO = "2c55e69e-4993-11ed-b878-0242ac120002"
@@ -403,6 +405,30 @@ def note(state):
         return ""
 
 
+def text_of(path):
+    try:
+        return open(path, errors="replace").read()
+    except OSError:
+        return ""
+
+
+async def said(app, nonce, text):
+    """Asks for the radio's configuration, sends a message on the first
+    channel and waits for its acknowledgement. The radio's node number."""
+    await app.until(lambda: app.writer is not None)
+    await app.config(nonce)
+    nums = [m.my_info.my_node_num for m in app.messages if m.WhichOneof("payload_variant") == "my_info"]
+    app.messages = []
+    packet = mesh_pb2.ToRadio()
+    packet.packet.to = 0xFFFFFFFF
+    packet.packet.want_ack = True
+    packet.packet.decoded.portnum = portnums_pb2.TEXT_MESSAGE_APP
+    packet.packet.decoded.payload = text
+    app.send(packet)
+    ok = await app.until(lambda: any(m.packet.decoded.portnum == portnums_pb2.ROUTING_APP for m in app.messages))
+    return nums[0] if ok and nums else 0
+
+
 async def run(state):
     bus = await MessageBus(bus_type=BusType.SESSION).connect()
     world = World(bus)
@@ -420,7 +446,8 @@ async def run(state):
 
     env = dict(os.environ, MESHZERO_STATE_DIR=state, MESHZERO_BT_BUS="user")
     proxy = subprocess.Popen([sys.argv[1], "serve", "--listen", "127.0.0.1", "--port", str(API_PORT),
-                              "--radio-port", "4457"], env=env, stderr=subprocess.PIPE, text=True)
+                              "--radio-port", str(CAP_PORT)], env=env, stderr=subprocess.PIPE, text=True)
+    cap = None
     try:
         await asyncio.sleep(1.0)
         app = App()
@@ -519,10 +546,34 @@ async def run(state):
         world.broken = False
         ok = await app.do([pick], lambda: app.control.get("extstate") == "ready")
         check(ok, "and picking it again takes it up")
+
+        # The cap and the radio on Bluetooth are two radios, each with its own
+        # messages, and the app goes from one to the other and back.
+        own_log = os.path.join(state, "messages-%s.log" % ADDRESS.replace(":", ""))
+        cap_log = os.path.join(state, "messages.log")
+        check("hello through another radio" in text_of(own_log) and "hello" not in text_of(cap_log),
+              "what went through the radio on Bluetooth is kept as that radio's")
+        cap = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "fakeradio.py"), "--port", str(CAP_PORT),
+                                "--quiet-mesh", "--node", "%x" % CAP_NODE],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ok = await app.do(["src=cap"], lambda: app.control.get("src") == "cap" and note(state) == "ok", 30.0)
+        check(ok and not world.device.connected, "going back to the cap lets the radio on Bluetooth go")
+        check(await said(app, 81, b"hello through the cap") == CAP_NODE, "and the cap is the radio the app talks to")
+        check("hello through the cap" in text_of(cap_log) and "the cap" not in text_of(own_log),
+              "what goes through the cap is kept as the cap's")
+        ok = await app.do(["src=ble"], lambda: app.control.get("extstate") == "ready", 30.0)
+        check(ok and await said(app, 82, b"back on the other radio") == 0x4D5A0001,
+              "the radio on Bluetooth is taken up again without being picked or paired again")
+        check("back on the other radio" in text_of(own_log) and "back on" not in text_of(cap_log),
+              "with its own messages")
+        ok = await app.do(["clear=all"], lambda: text_of(own_log) == "", 10.0)
+        check(ok and "hello through the cap" in text_of(cap_log), "deleting all messages deletes this radio's only")
         removed = world.removed
         ok = await app.do(["extforget"], lambda: app.control.get("extaddr") == "" and world.removed > removed)
         check(ok, "until it is forgotten")
     finally:
+        if cap:
+            cap.terminate()
         proxy.terminate()
         log = proxy.communicate(timeout=5)[1]
     check("123456" not in log and "111111" not in log, "the code stays out of the log")

@@ -282,6 +282,11 @@ void Mesh::set_bluetooth_pin(bool on)
 void Mesh::set_radio_source(bool bluetooth)
 {
     send_control(bluetooth ? "src=ble" : "src=cap");
+    // Shown at once: the service hangs up to change radios, and says which
+    // one it is when the link is back.
+    radio_source = bluetooth ? 1 : 0;
+    ++rev_link;
+    ++rev_config;
 }
 
 void Mesh::scan_radios(bool on)
@@ -415,6 +420,7 @@ void Mesh::poll()
 
 void Mesh::on_frame(const std::string& payload)
 {
+    if (fd_ < 0) return;  // hung up on while reading: the rest is about the radio before
     meshtastic_FromRadio msg = meshtastic_FromRadio_init_zero;
     if (!pb_decode_msg(meshtastic_FromRadio_fields, payload, msg)) return;
 
@@ -617,6 +623,12 @@ void Mesh::on_packet(const meshtastic_MeshPacket& p)
             ext_can = atoi(text.c_str() + 10);
         } else if (text.rfind("mz:extaddr=", 0) == 0) {
             ext_addr = text.substr(11);
+            // Which radio is in use is known with this: the source came just before.
+            const std::string tag = radio_tag(radio_source == 1, ext_addr);
+            if (tag != radio_tag_) {
+                radio_tag_ = tag;
+                radio_changed();
+            }
         } else if (text.rfind("mz:extname=", 0) == 0) {
             ext_name = text.substr(11);
         } else if (text.rfind("mz:extstate=", 0) == 0) {
@@ -1581,10 +1593,43 @@ void Mesh::mark_read(const ChatKey& key)
     save_read_state();
 }
 
+// Another radio is in use. Nothing held is about it: not the nodes, not the
+// settings, not the conversations. Each radio has its own messages, and its own
+// record of what was read of them.
+void Mesh::radio_changed()
+{
+    nodes.clear();
+    sensors.clear();
+    chats.clear();
+    packet_log.clear();
+    info_asks_.clear();
+    pending_acks_.clear();
+    trace_ids_.clear();
+    my_num          = 0;
+    my_info         = {};
+    metadata        = {};
+    has_metadata    = false;
+    config          = {};
+    modules         = {};
+    local_stats     = {};
+    has_local_stats = false;
+    for (meshtastic_Channel& c : channels) c = {};
+    history_loaded_ = false;
+    ever_ready_     = false;
+    load_read_state();
+    ++rev_nodes;
+    ++rev_chats;
+    ++rev_config;
+    ++rev_log;
+    // The service hangs up when the radio changes. Should it not have, what
+    // this radio knows is asked for from the start.
+    if (state_ == LinkState::Ready) disconnect("another radio");
+}
+
 void Mesh::load_history()
 {
     history_loaded_ = true;
-    for (StoredMsg& m : history_load()) {
+    for (StoredMsg& m : history_load(history_path(radio_tag_))) {
         if (m.outgoing ? m.from != my_num : m.from == my_num) continue;
         ChatKey key;
         if (m.to == kBroadcast) {
@@ -1598,9 +1643,14 @@ void Mesh::load_history()
     }
 }
 
+std::string Mesh::read_state_path() const
+{
+    return user_state_dir() + (radio_tag_.empty() ? "/read" : "/read-" + radio_tag_);
+}
+
 void Mesh::load_read_state()
 {
-    std::ifstream in(user_state_dir() + "/read");
+    std::ifstream in(read_state_path());
     std::string kind;
     uint32_t id = 0;
     uint32_t ts = 0;
@@ -1621,7 +1671,7 @@ void Mesh::save_read_state()
         if (c.last_read) out << (key.dm ? "d " : "c ") << key.id << ' ' << c.last_read << '\n';
     }
     out.close();
-    rename((dir + "/read.tmp").c_str(), (dir + "/read").c_str());
+    rename((dir + "/read.tmp").c_str(), read_state_path().c_str());
 }
 
 }  // namespace mz

@@ -223,6 +223,12 @@ public:
             if (mesh.ext_state == "code") code_row_ = action("Type the code");
             if (picked && mesh.ext_state != "ready") retry_row_ = action("Try again");
             if (picked) forget_row_ = action("Forget this radio");
+        } else if (mesh.ext_can != 0 && !mesh.ext_addr.empty()) {
+            // The other radio, kept for when it is wanted again.
+            row("Bluetooth radio", radio_label(mesh.ext_name, mesh.ext_addr), false);
+            row("Status", "not in use", false);
+            find_row_   = action("Find radios");
+            forget_row_ = action("Forget this radio");
         }
         list_->set_items(items);
     }
@@ -236,6 +242,8 @@ public:
                 app, "Radio",
                 "Which radio MeshZero uses: the LoRa cap, or a Meshtastic radio with Bluetooth, such as a Heltec or "
                 "a T-Beam. With a radio over Bluetooth the cap is left alone for other apps.\n\n"
+                "One is in use at a time. Change it here as often as you like: the radio on Bluetooth stays paired "
+                "while the cap is in use, and each radio keeps its own settings, nodes and messages.\n\n"
                 "Find radios lists the ones in reach. Pick one and it connects. If it asks for a code, the radio "
                 "shows six digits to type here, or uses 123456 when it has no screen and the code was never "
                 "changed. A radio set to no PIN asks for nothing.\n\n"
@@ -251,7 +259,9 @@ public:
         Mesh* m = &mesh;
         App* a  = &app;
         if (i == 0) {
-            app.push(make_picker(app, "Radio", {"LoRa cap", "Bluetooth radio"}, mesh.external_radio() ? 1 : 0,
+            const std::string other =
+                mesh.ext_addr.empty() ? "Bluetooth radio" : "Bluetooth: " + radio_label(mesh.ext_name, mesh.ext_addr);
+            app.push(make_picker(app, "Radio", {"LoRa cap", other}, mesh.external_radio() ? 1 : 0,
                                  [m, a](int choice) {
                                      if (choice == 0) {
                                          m->set_radio_source(false);

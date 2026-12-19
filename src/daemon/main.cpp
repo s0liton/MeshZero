@@ -368,7 +368,7 @@ bool is_bluetooth_address(const std::string& text)
     return true;
 }
 
-void clear_history(const std::string& which)
+void clear_history(const std::string& which, const std::string& path)
 {
     std::function<bool(const StoredMsg&)> drop;
     if (which == "all") {
@@ -385,10 +385,10 @@ void clear_history(const std::string& which)
     } else {
         return;
     }
-    if (history_remove(drop)) {
+    if (history_remove(drop, path)) {
         logf("deleted the message history of %s", which.c_str());
     } else {
-        logf("cannot rewrite %s: %s", history_path().c_str(), strerror(errno));
+        logf("cannot rewrite %s: %s", path.c_str(), strerror(errno));
     }
 }
 
@@ -415,6 +415,7 @@ public:
         read_external_radio(ext_addr_, ext_name_);
         if (!is_bluetooth_address(ext_addr_)) ext_addr_.clear();
         ext_dirty_ = external_;
+        use_history();
     }
     void load_bluetooth()
     {
@@ -465,6 +466,7 @@ private:
     void reap_radio();
     void note_radio_status(const std::string& status);
     void set_radio_source(bool external);
+    void use_history();
     bool start_external();
     void watch_external(bool wanted);
     void external_changed();
@@ -548,6 +550,7 @@ private:
 
     std::vector<std::unique_ptr<Client>> clients_;
     HistoryWriter history_;
+    std::string history_file_ = history_path();
     std::unordered_map<uint32_t, uint32_t> outgoing_dest_;  // packet id -> destination, for ack classification
     std::deque<uint32_t> outgoing_order_;                   // ids in outgoing_dest_, oldest first
     static constexpr size_t kMaxTrackedOutgoing = 512;
@@ -1232,6 +1235,19 @@ void Proxy::external_changed()
     tell_external();
 }
 
+// Messages are kept by radio: those of the cap and those of each radio on
+// Bluetooth are different conversations, on different meshes even.
+void Proxy::use_history()
+{
+    const std::string path = history_path(radio_tag(external_, ext_addr_));
+    if (path == history_file_) return;
+    history_file_ = path;
+    history_      = HistoryWriter(path);
+    // Acknowledgements still on their way are for the other radio's messages.
+    outgoing_dest_.clear();
+    outgoing_order_.clear();
+}
+
 // Switches between the LoRa cap and a radio on Bluetooth. Whoever is
 // connected is dropped, as what they know is about the other radio.
 void Proxy::set_radio_source(bool external)
@@ -1265,6 +1281,7 @@ void Proxy::set_radio_source(bool external)
         radio_retry_ms_  = 0;
         radio_status_.clear();
     }
+    use_history();
     ext_dirty_ = true;
     watch_radio(true);
 }
@@ -1598,7 +1615,7 @@ void Proxy::on_control(Client& c, const std::string& request)
 {
     c.wants_control = true;
     if (request.rfind("clear=", 0) == 0) {
-        clear_history(request.substr(6));
+        clear_history(request.substr(6), history_file_);
         return;
     }
     if (request == "net=1" || request == "net=0") {
@@ -1648,6 +1665,7 @@ void Proxy::on_control(Client& c, const std::string& request)
             logf("cannot save %s: %s", radio_external_path().c_str(), strerror(errno));
         }
         logf("radio on Bluetooth: %s picked", ext_addr_.c_str());
+        use_history();
         // Picking the one already picked asks for another try.
         ext_.set_radio(ext_addr_);
         ext_dirty_ = true;
@@ -1669,6 +1687,7 @@ void Proxy::on_control(Client& c, const std::string& request)
         ext_addr_.clear();
         ext_name_.clear();
         write_external_radio("", "");
+        use_history();
         ext_.set_radio("");
         ext_dirty_ = true;
         watch_radio(true);

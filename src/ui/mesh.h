@@ -275,6 +275,8 @@ private:
     void load_history();
     void load_read_state();
     void save_read_state();
+    std::string read_state_path() const;
+    void radio_changed();
     void set_state(LinkState s);
     uint32_t next_id();
     bool info_complete(uint32_t num, bool need_key) const;
@@ -297,6 +299,7 @@ private:
     uint32_t nonce_           = 0;
     uint32_t id_seq_          = 0;
     bool history_loaded_      = false;
+    std::string radio_tag_;  // whose messages are held: see radio_tag()
     std::string radio_note_;
     // Requests made with no link to the service, sent when it is next up.
     std::deque<std::string> pending_control_;

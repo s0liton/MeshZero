@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "common/history.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -20,9 +21,20 @@ std::string history_dir()
     return env && env[0] ? env : "/var/lib/meshzero";
 }
 
-std::string history_path()
+std::string radio_tag(bool bluetooth, const std::string& address)
 {
-    return history_dir() + "/messages.log";
+    if (!bluetooth) return "";
+    std::string tag;
+    for (const char c : address) {
+        if (isxdigit(static_cast<unsigned char>(c))) tag += static_cast<char>(toupper(static_cast<unsigned char>(c)));
+    }
+    // With no radio picked there is nothing to keep, and it is not the cap's.
+    return tag.empty() ? "none" : tag;
+}
+
+std::string history_path(const std::string& tag)
+{
+    return history_dir() + (tag.empty() ? "/messages.log" : "/messages-" + tag + ".log");
 }
 
 HistoryWriter::HistoryWriter(std::string path, size_t max_bytes) : path_(std::move(path)), max_bytes_(max_bytes) {}
