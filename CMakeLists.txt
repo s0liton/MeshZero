@@ -89,14 +89,34 @@ if(MESHZERO_BUILD_UI)
     target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
     target_compile_options(lvgl PRIVATE -w)
 
+    # libhangul turns typed letters into Hangul. Only its two core files are
+    # compiled; the rest of it (dictionaries, hanja, locales) is not needed.
+    FetchContent_Declare(libhangul_src
+        URL "https://github.com/libhangul/libhangul/archive/refs/tags/libhangul-0.1.0.tar.gz"
+        URL_HASH SHA256=e2a81ef159ed098d3cc1a20377dba6204821b7ce2bc24cfb2f2543adf3bc5830
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR docs)
+    FetchContent_MakeAvailable(libhangul_src)
+    add_library(mz_hangul STATIC
+        "${libhangul_src_SOURCE_DIR}/hangul/hangulctype.c"
+        "${libhangul_src_SOURCE_DIR}/hangul/hangulinputcontext.c"
+        src/ui/hangul.cpp)
+    target_include_directories(mz_hangul PUBLIC src PRIVATE "${libhangul_src_SOURCE_DIR}/hangul")
+    set_source_files_properties(
+        "${libhangul_src_SOURCE_DIR}/hangul/hangulctype.c"
+        "${libhangul_src_SOURCE_DIR}/hangul/hangulinputcontext.c"
+        PROPERTIES COMPILE_OPTIONS -w)
+    target_compile_options(mz_hangul PRIVATE -Wall -Wextra)
+
     file(GLOB MESHZERO_UI_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/screens/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/fonts/*.c")
+    list(REMOVE_ITEM MESHZERO_UI_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/hangul.cpp")
     add_executable(meshzero ${MESHZERO_UI_SOURCES})
     target_include_directories(meshzero PRIVATE src)
     find_package(Threads REQUIRED)
-    target_link_libraries(meshzero PRIVATE mz_common lvgl m Threads::Threads)
+    target_link_libraries(meshzero PRIVATE mz_common mz_hangul lvgl m Threads::Threads)
     target_compile_options(meshzero PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
     set(MESHZERO_FONT_SOURCE_DIR "${lvgl_src_SOURCE_DIR}/scripts/built_in_font")
     target_compile_definitions(meshzero PRIVATE
@@ -119,6 +139,11 @@ if(MESHZERO_BUILD_TESTS)
     add_executable(mz_tests tests/test_common.cpp)
     target_link_libraries(mz_tests PRIVATE mz_common)
     add_test(NAME common COMMAND mz_tests)
+    if(MESHZERO_BUILD_UI)
+        add_executable(mz_hangul_tests tests/test_hangul.cpp)
+        target_link_libraries(mz_hangul_tests PRIVATE mz_hangul)
+        add_test(NAME hangul COMMAND mz_hangul_tests)
+    endif()
 
     # End-to-end proxy test; needs the reference Python client (pip install meshtastic).
     find_package(Python3 COMPONENTS Interpreter)

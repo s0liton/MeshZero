@@ -64,6 +64,17 @@ LVGL bundles the Montserrat font (SIL Open Font License 1.1) and a subset of
 Font Awesome Free icons (SIL Open Font License 1.1), which MeshZero uses for
 its text and symbols.
 
+## libhangul
+
+Hangul composition for typing Korean, downloaded at build time and compiled
+into MeshZero as a static library (two of its source files, unchanged).
+
+- License: GNU Lesser General Public License 2.1 or later
+- Source: https://github.com/libhangul/libhangul (version 0.1.0)
+
+The complete source is at that address; the license text is in its `COPYING`
+file.
+
 ## Fonts
 
 `Montserrat-Medium.ttf` (SIL Open Font License 1.1) and `DejaVuSans.ttf`

@@ -243,6 +243,9 @@ void Keypad::handle(uint16_t code, int32_t value, std::deque<Key>& out)
         case KEY_PAGEDOWN:
             key.k = K::PageDown;
             break;
+        case KEY_HANGEUL:
+            key.k = K::Lang;
+            break;
         default:
             if (const char l = letter(code)) {
                 key.k  = K::Char;
@@ -279,7 +282,7 @@ bool key_from_name(const std::string& name, Key& out)
     } names[] = {{"enter", K::Enter},   {"esc", K::Esc},   {"backspace", K::Backspace}, {"delete", K::Delete},
                  {"up", K::Up},         {"down", K::Down}, {"left", K::Left},           {"right", K::Right},
                  {"tab", K::Tab},       {"home", K::Home}, {"end", K::End},             {"pgup", K::PageUp},
-                 {"pgdn", K::PageDown}};
+                 {"pgdn", K::PageDown}, {"lang", K::Lang}};
     out = Key{};
     for (const auto& n : names) {
         if (name == n.name) {
@@ -290,6 +293,12 @@ bool key_from_name(const std::string& name, Key& out)
     if (name == "space") {
         out.k  = K::Char;
         out.ch = ' ';
+        return true;
+    }
+    if (name == "ctrl+space") {
+        out.k    = K::Char;
+        out.ch   = ' ';
+        out.ctrl = true;
         return true;
     }
     if (name.size() == 1) {

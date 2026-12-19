@@ -1961,6 +1961,16 @@ public:
                   a->push(make_picker(*a, "Units", {"Metric", "Imperial"}, ui::imperial() ? 1 : 0,
                                       [](int i) { ui::set_imperial(i == 1); }));
               });
+        entry("Keyboard", ui::korean_keyboard() ? "English + Korean" : "English",
+              "English + Korean lets you type Korean: press Ctrl+Space to switch between English and Korean while "
+              "writing. A Korean keyboard's Hangul key works too. Korean is typed on the English letter keys in the "
+              "usual two-set layout, and is shown in a small label at the end of the text box. English keeps the "
+              "keyboard as it is.",
+              [a]() {
+                  a->push(make_picker(*a, "Keyboard", {"English", "English + Korean"},
+                                      ui::korean_keyboard() ? 1 : 0,
+                                      [](int i) { ui::set_korean_keyboard(i == 1); }));
+              });
         if (compass::available()) {
             entry("Compass", compass::calibrated() ? "calibrated" : "not calibrated",
                   "The radar on the Map page can turn with the device, so that what is ahead of you is at the top: "
