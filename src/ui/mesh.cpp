@@ -117,6 +117,11 @@ std::string Mesh::offline_text()
     const std::string note = radio_note();
     if (note == "nocap") return "no LoRa cap";
     if (note == "starting" || note == "stopped") return "starting radio";
+    if (note == "ext-none") return "no radio picked";
+    if (note == "ext-nobt") return "no Bluetooth";
+    if (note == "ext-search") return "finding radio";
+    if (note == "ext-connect") return "connecting";
+    if (note == "ext-pair" || note == "ext-code") return "pairing";
     return "radio offline";
 }
 
@@ -166,6 +171,10 @@ void Mesh::disconnect(const char* why)
     (void)why;
     if (fd_ >= 0) close(fd_);
     fd_              = -1;
+    // The service may have dropped us before it read these: say them again.
+    pending_control_.insert(pending_control_.begin(), sent_control_.begin(), sent_control_.end());
+    sent_control_.clear();
+    while (pending_control_.size() > 8) pending_control_.pop_front();
     next_connect_ms_ = now_ms() + kReconnectMs;
     set_state(LinkState::Disconnected);
 }
@@ -178,6 +187,13 @@ void Mesh::send_to_radio(const meshtastic_ToRadio& msg)
 
 void Mesh::send_control(const std::string& request)
 {
+    // The service drops its clients now and then, and a radio need not be there
+    // for the settings to work: keep the request until the link is up.
+    if (fd_ < 0 || state_ == LinkState::Connecting || state_ == LinkState::Disconnected) {
+        pending_control_.push_back(request);
+        while (pending_control_.size() > 8) pending_control_.pop_front();
+        return;
+    }
     meshtastic_ToRadio msg    = meshtastic_ToRadio_init_zero;
     msg.which_payload_variant = meshtastic_ToRadio_packet_tag;
     meshtastic_MeshPacket& p  = msg.packet;
@@ -188,6 +204,11 @@ void Mesh::send_control(const std::string& request)
     memcpy(p.decoded.payload.bytes, text.data(), text.size());
     p.decoded.payload.size = static_cast<pb_size_t>(text.size());
     send_to_radio(msg);
+    // The service answers any request with its settings; until then it may
+    // not have got this one.
+    if (request == "net?") return;  // asked again at every connection anyway
+    sent_control_.push_back(request);
+    while (sent_control_.size() > 8) sent_control_.pop_front();
 }
 
 void Mesh::delete_history(const ChatKey& key)
@@ -250,6 +271,31 @@ void Mesh::set_bluetooth_pin(bool on)
     send_control(on ? "btpin=1" : "btpin=0");
 }
 
+void Mesh::set_radio_source(bool bluetooth)
+{
+    send_control(bluetooth ? "src=ble" : "src=cap");
+}
+
+void Mesh::scan_radios(bool on)
+{
+    send_control(on ? "extscan=1" : "extscan=0");
+}
+
+void Mesh::pick_radio(const std::string& address, const std::string& name)
+{
+    send_control("extpick=" + address + "|" + name);
+}
+
+void Mesh::give_radio_code(const std::string& digits)
+{
+    send_control("extcode=" + digits);
+}
+
+void Mesh::forget_radio()
+{
+    send_control("extforget");
+}
+
 void Mesh::request_config()
 {
     static std::mt19937 rng(std::random_device{}());
@@ -291,6 +337,16 @@ void Mesh::poll()
             }
             set_state(LinkState::Syncing);
             last_rx_ms_ = last_hb_ms_ = now;
+            // Before the configuration is asked for: with no radio the service
+            // drops the client at that, and would not read what comes after.
+            // And without a radio the configuration never comes, so the
+            // settings of the service are asked for right away.
+            send_control("net?");
+            while (!pending_control_.empty()) {
+                const std::string request = pending_control_.front();
+                pending_control_.pop_front();
+                send_control(request);
+            }
             request_config();
         }
         return;
@@ -547,9 +603,42 @@ void Mesh::on_packet(const meshtastic_MeshPacket& p)
             bluetooth_peer = text.substr(10);
         } else if (text.rfind("mz:netconn=", 0) == 0) {
             network_conn = atoi(text.c_str() + 11);
+        } else if (text.rfind("mz:src=", 0) == 0) {
+            radio_source = text.substr(7) == "ble" ? 1 : 0;
+        } else if (text.rfind("mz:extcan=", 0) == 0) {
+            ext_can = atoi(text.c_str() + 10);
+        } else if (text.rfind("mz:extaddr=", 0) == 0) {
+            ext_addr = text.substr(11);
+        } else if (text.rfind("mz:extname=", 0) == 0) {
+            ext_name = text.substr(11);
+        } else if (text.rfind("mz:extstate=", 0) == 0) {
+            ext_state = text.substr(12);
+        } else if (text.rfind("mz:extwhy=", 0) == 0) {
+            ext_why = text.substr(10);
+        } else if (text.rfind("mz:extscan=", 0) == 0) {
+            ext_scanning = text.back() == '1';
+        } else if (text.rfind("mz:extdevs=", 0) == 0) {
+            ext_devs.clear();
+        } else if (text.rfind("mz:extdev=", 0) == 0) {
+            // address|rssi|paired|name, and the name may hold a "|" itself.
+            const std::string rest = text.substr(10);
+            const size_t a = rest.find('|');
+            const size_t b = a == std::string::npos ? a : rest.find('|', a + 1);
+            const size_t d = b == std::string::npos ? b : rest.find('|', b + 1);
+            if (d != std::string::npos) {
+                ExtRadio r;
+                r.address = rest.substr(0, a);
+                const std::string rssi = rest.substr(a + 1, b - a - 1);
+                r.heard  = !rssi.empty();
+                r.rssi   = atoi(rssi.c_str());
+                r.paired = rest[b + 1] == '1';
+                r.name   = rest.substr(d + 1);
+                ext_devs.push_back(std::move(r));
+            }
         } else if (text.rfind("mz:bt=", 0) == 0) {
             bluetooth = atoi(text.c_str() + 6);
         }
+        sent_control_.clear();
         ++rev_link;
         ++rev_config;
         return;

@@ -101,6 +101,7 @@ private:
     bool coding_rate_checked_ = false;
     bool background_prompted_ = false;
     std::string pairing_shown_;     // the pairing code its page was last opened for
+    bool radio_code_shown_ = false; // the page asking for the radio's code was opened for this request
     int battery_ = -1;              // percent, -1 without a battery
     bool charging_ = false;
     uint64_t battery_read_ms_ = 0;  // when it was last read, 0 if never
@@ -121,7 +122,8 @@ std::unique_ptr<Screen> make_node_detail(App& app, uint32_t num);
 std::unique_ptr<Screen> make_packet_log(App& app);
 std::unique_ptr<Screen> make_region_picker(App& app, bool first_run);
 // Whether MeshZero offers a region: the cap and the radio firmware can use it.
-bool region_supported(int region);
+// A radio over Bluetooth has its own firmware, which is left to know.
+bool region_supported(int region, bool external = false);
 // Gives a radio on a preset that preset's own coding rate back, when it runs
 // another; true when it did. Asks the radio to restart.
 bool repair_coding_rate(App& app);
@@ -132,6 +134,11 @@ std::vector<std::string> local_addresses();
 // How other apps reach the radio, Wi-Fi or Bluetooth, and the code shown while a phone pairs.
 std::unique_ptr<Screen> make_app_connection(App& app);
 std::unique_ptr<Screen> make_bluetooth_pairing(App& app);
+// Using a Meshtastic radio over Bluetooth instead of the cap (extradio.cpp): its
+// settings page, the list of radios found, and the page that asks for its code.
+std::unique_ptr<Screen> make_ext_radio(App& app);
+std::unique_ptr<Screen> make_ext_radio_find(App& app);
+std::unique_ptr<Screen> make_radio_code(App& app);
 // Scrollable text ending in the credit line and a QR code for the link.
 std::unique_ptr<Screen> make_about_view(App& app, const std::string& title, const std::string& text,
                                         const std::string& link);

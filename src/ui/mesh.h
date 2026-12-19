@@ -228,6 +228,32 @@ public:
     int app_connection() const;
     void set_app_connection(int mode);
 
+    // The radio the service uses: the cap, or a Meshtastic radio over
+    // Bluetooth. What the service last said about it.
+    struct ExtRadio {
+        std::string address;
+        std::string name;
+        int rssi     = 0;
+        bool heard   = false;  // it was seen in this search, so rssi means something
+        bool paired  = false;
+    };
+    int radio_source     = -1;     // -1 unknown, 0 the cap, 1 Bluetooth
+    int ext_can          = -1;     // this build can use a radio over Bluetooth: -1 unknown, 0, 1
+    std::string ext_addr;          // the radio that was picked
+    std::string ext_name;
+    // off, searching, connecting, pairing, code (it waits for its code to be
+    // typed here) or ready; empty until the service says.
+    std::string ext_state;
+    std::string ext_why;           // why there is no link, when there is none
+    bool ext_scanning    = false;  // the service is looking for radios
+    std::vector<ExtRadio> ext_devs;
+    bool external_radio() const { return radio_source == 1; }
+    void set_radio_source(bool bluetooth);
+    void scan_radios(bool on);
+    void pick_radio(const std::string& address, const std::string& name);
+    void give_radio_code(const std::string& digits);  // empty calls the pairing off
+    void forget_radio();
+
     void toast(const std::string& text);
 
 private:
@@ -272,6 +298,9 @@ private:
     uint32_t id_seq_          = 0;
     bool history_loaded_      = false;
     std::string radio_note_;
+    // Requests made with no link to the service, sent when it is next up.
+    std::deque<std::string> pending_control_;
+    std::deque<std::string> sent_control_;  // sent, and not yet answered by the service
     uint64_t cap_checked_ms_  = 0;
     bool has_active_          = false;
     ChatKey active_;

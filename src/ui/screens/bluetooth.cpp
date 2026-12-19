@@ -98,6 +98,10 @@ public:
                 "phone only asks to agree, so anyone nearby could pair during those two minutes.\n\n"
                 "A paired phone connects by itself afterwards, also while MeshZero is closed.\n\n"
                 "With Run in background off, the radio starts when an app connects and stops again after it leaves.";
+            if (mesh.external_radio()) {
+                text += "\n\nBluetooth is not offered while a radio is used over Bluetooth, as it takes the "
+                        "Bluetooth of this device.";
+            }
             if (mesh.app_connection() == Mesh::kAppBluetooth && !mesh.bluetooth_why.empty()) {
                 text = "Bluetooth is not working: " + mesh.bluetooth_why + ".\n\n" + text;
             }
@@ -112,8 +116,9 @@ public:
         Mesh* m = &mesh;
         App* a  = &app;
         if (i == 0) {
-            const bool bt = mesh.bluetooth >= 0;
             std::vector<std::string> options = {"Off", "Wi-Fi"};
+            // The one Bluetooth adapter is busy with the radio.
+            const bool bt = mesh.bluetooth >= 0 && !mesh.external_radio();
             if (bt) options.push_back("Bluetooth (early access)");
             app.push(make_picker(app, "App connection", options, mesh.app_connection(), [m, a, bt](int choice) {
                 if (choice < 0 || choice > (bt ? 2 : 1)) return;
