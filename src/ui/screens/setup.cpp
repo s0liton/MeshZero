@@ -676,10 +676,10 @@ std::unique_ptr<Screen> page_lora(App& app)
     f.back().help_text = [cfg, external]() {
         return "0 = region maximum (" + std::to_string(power_cap(cfg->region, false, external)) + " dBm)";
     };
-    f.back().about = "How strongly the radio transmits, from -9 dBm up to the region's limit, and at most " +
-                     std::to_string(radio_max_dbm(external)) +
-                     " dBm, this radio's maximum. 0 uses the most allowed. Licensed operators may go past the "
-                     "region's limit.";
+    f.back().about = std::string("How strongly the radio transmits, from -9 dBm up to the region's limit, and at most ") +
+                     (external ? "30 dBm; a radio whose chip cannot do that much uses what it can"
+                               : "22 dBm, this radio's maximum") +
+                     ". 0 uses the most allowed. Licensed operators may go past the region's limit.";
     f.push_back(MZ_INT("Frequency slot", channel_num, 0, 0, "", ""));
     f.back().bounds    = [cfg](int64_t&, int64_t& hi) { hi = slot_count(cfg->region, lora_bw_khz(*cfg)); };
     f.back().help_text = [cfg]() {

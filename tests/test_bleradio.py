@@ -91,6 +91,8 @@ class World:
         self.removed = 0
         self.disconnects = 0
         self.writes = 0
+        self.notifies = 0        # times it was asked to announce what there is to read
+        self.broken = False      # the radio no longer lets this device read or write
         self.queue = []          # messages from the radio, waiting to be read
         self.radio = None        # the stream to the fake radio
         self.frames = Frames()
@@ -281,7 +283,7 @@ class Char(ServiceInterface):
 
     @method()
     def ReadValue(self, options: "a{sv}") -> "ay":
-        if not self.world.device.paired:
+        if not self.world.device.paired or self.world.broken:
             raise DBusError("org.bluez.Error.NotPermitted", "Read not permitted")
         if self.uuid == FROMRADIO:
             return self.world.queue.pop(0) if self.world.queue else b""
@@ -289,13 +291,14 @@ class Char(ServiceInterface):
 
     @method()
     def WriteValue(self, value: "ay", options: "a{sv}"):
-        if not self.world.device.paired or self.uuid != TORADIO:
-            raise DBusError("org.bluez.Error.NotPermitted", "Write not permitted")
         self.world.writes += 1
+        if not self.world.device.paired or self.world.broken or self.uuid != TORADIO:
+            raise DBusError("org.bluez.Error.NotPermitted", "Write not permitted")
         self.world.radio.write(frame(bytes(value)))
 
     @method()
     def StartNotify(self):
+        self.world.notifies += 1
         self.notifying = True
 
     @method()
@@ -371,11 +374,33 @@ class App:
             await asyncio.sleep(0.1)
         return cond()
 
+    async def do(self, requests, cond, timeout=20.0):
+        """Asks until cond holds. With no radio up the service drops its clients
+        about once a second, and what was asked just then is lost; every
+        request here can be made twice without harm."""
+        deadline = asyncio.get_event_loop().time() + timeout
+        while asyncio.get_event_loop().time() < deadline:
+            await self.until(lambda: self.writer is not None, 5.0)
+            for request in requests:
+                if self.writer is not None:
+                    self.ask(request)
+            if await self.until(cond, 2.0):
+                return True
+        return cond()
+
     async def config(self, nonce):
         self.messages = []
         self.send(mesh_pb2.ToRadio(want_config_id=nonce))
         await self.until(lambda: any(m.config_complete_id == nonce for m in self.messages), 20.0)
         return [m.WhichOneof("payload_variant") for m in self.messages]
+
+
+def note(state):
+    """What the service last noted for the app about the radio."""
+    try:
+        return open(os.path.join(state, "radio-status")).read().strip()
+    except OSError:
+        return ""
 
 
 async def run(state):
@@ -404,27 +429,22 @@ async def run(state):
               and app.control.get("extstate") == "off", "the LoRa cap is the radio until another is picked")
         check(not world.discovering and world.agent is None, "and Bluetooth is left alone until then")
 
-        app.ask("extscan=1")
-        ok = await app.until(lambda: any(f[0] == ADDRESS for f in app.found))
+        ok = await app.do(["extscan=1"], lambda: any(f[0] == ADDRESS for f in app.found))
         check(ok and app.control.get("extscan") == "1", "looking for radios finds the one nearby")
         check(world.filter.get("UUIDs") == [SERVICE] and world.filter.get("Transport") == "le",
               "having asked for Meshtastic radios only")
         check(any(f == [ADDRESS, "-61", "0", NAME] for f in app.found), "with its name and signal, not paired")
 
-        app.ask("extpick=%s|%s" % (ADDRESS, NAME))
-        app.ask("extscan=0")
-        app.ask("src=ble")
-        ok = await app.until(lambda: app.control.get("src") == "ble" and app.control.get("extstate") == "code", 20.0)
+        ok = await app.do(["extpick=%s|%s" % (ADDRESS, NAME), "extscan=0", "src=ble"],
+                          lambda: app.control.get("src") == "ble" and app.control.get("extstate") == "code")
         check(ok, "picking it connects, and the radio asks for its code")
-        check(open(os.path.join(state, "radio-status")).read().strip() == "ext-code", "which the app is told about")
+        check(note(state) == "ext-code", "which the app is told about")
 
-        app.ask("extcode=111111")
-        ok = await app.until(lambda: app.control.get("extwhy") == "the code was not accepted")
+        ok = await app.do(["extcode=111111"], lambda: app.control.get("extwhy") == "the code was not accepted")
         check(ok, "a wrong code is not accepted")
         ok = await app.until(lambda: app.control.get("extstate") == "code", 20.0)
         check(ok, "and the code is asked for again")
-        app.ask("extcode=%06d" % CODE)
-        ok = await app.until(lambda: app.control.get("extstate") == "ready", 20.0)
+        ok = await app.do(["extcode=%06d" % CODE], lambda: app.control.get("extstate") == "ready")
         check(ok and world.device.paired, "the right code pairs")
         check(app.control.get("extaddr") == ADDRESS and app.control.get("extname") == NAME, "the radio is remembered")
         check(not world.discovering, "and nothing is searched for any more")
@@ -434,7 +454,7 @@ async def run(state):
         check(kinds and kinds[0] == "my_info" and kinds[-1] == "config_complete_id",
               "the app gets the radio's whole configuration over Bluetooth")
         check(kinds.count("node_info") == 9 and kinds.count("channel") == 8, "with every node and channel")
-        check(open(os.path.join(state, "radio-status")).read().strip() == "ok", "and the radio counts as up")
+        check(note(state) == "ok", "and the radio counts as up")
 
         app.messages = []
         packet = mesh_pb2.ToRadio()
@@ -462,18 +482,46 @@ async def run(state):
         check(app.control.get("bt") == "0", "phones cannot be let in over Bluetooth meanwhile")
 
         before = world.disconnects
-        app.ask("src=cap")
-        ok = await app.until(lambda: app.control.get("src") == "cap" and world.disconnects > before)
+        ok = await app.do(["src=cap"], lambda: app.control.get("src") == "cap" and world.disconnects > before)
         check(ok and not world.device.connected, "going back to the LoRa cap lets the radio go")
         check(open(os.path.join(state, "radio-source")).read().strip() == "cap", "and is remembered")
 
-        app.ask("src=ble")
-        ok = await app.until(lambda: app.control.get("extstate") == "ready", 20.0)
+        ok = await app.do(["src=ble"], lambda: app.control.get("extstate") == "ready")
         check(ok, "and it can be taken up again")
-        app.ask("extforget")
-        ok = await app.until(lambda: app.control.get("extaddr") == "" and world.removed == 1)
+        ok = await app.do(["extforget"], lambda: app.control.get("extaddr") == "" and world.removed == 1)
         check(ok and app.control.get("extstate") == "off", "forgetting it drops the pairing and the choice")
         check(open(os.path.join(state, "radio-external")).read().strip() == "", "for the next start too")
+
+        # Calling the pairing off lets the radio go, until it is picked again.
+        pick = "extpick=%s|%s" % (ADDRESS, NAME)
+        ok = await app.do([pick], lambda: app.control.get("extstate") == "code")
+        check(ok, "picked again, it asks for its code again")
+        ok = await app.do(["extcode="], lambda: app.control.get("extstate") == "stopped")
+        await asyncio.sleep(0.5)
+        check(ok and app.control.get("extwhy") == "pairing was called off" and not world.device.connected,
+              "not typing it calls the pairing off and lets the radio go")
+        check(note(state) == "ext-stopped", "which the app is told about")
+        await asyncio.sleep(6.0)
+        check(app.control.get("extstate") == "stopped" and not world.device.connected, "and nothing is tried by itself")
+        ok = await app.do([pick], lambda: app.control.get("extstate") == "code")
+        ok = ok and await app.do(["extcode=%06d" % CODE], lambda: app.control.get("extstate") == "ready")
+        check(ok, "picking it once more starts over")
+
+        # A radio that was reset still counts as paired here, and lets nothing through.
+        await app.config(79)
+        world.broken = True
+        writes, notifies, drops = world.writes, world.notifies, app.drops
+        ok = await app.until(lambda: app.control.get("extstate") == "stopped", 60.0)
+        check(ok and "forget it here" in app.control.get("extwhy", ""),
+              "a link that lets nothing through is given up, with a word on what to do")
+        check(world.notifies - notifies <= 3 and world.writes - writes <= 6 and app.drops - drops <= 4,
+              "after a few tries spaced out, not a storm of them")
+        world.broken = False
+        ok = await app.do([pick], lambda: app.control.get("extstate") == "ready")
+        check(ok, "and picking it again takes it up")
+        removed = world.removed
+        ok = await app.do(["extforget"], lambda: app.control.get("extaddr") == "" and world.removed > removed)
+        check(ok, "until it is forgotten")
     finally:
         proxy.terminate()
         log = proxy.communicate(timeout=5)[1]

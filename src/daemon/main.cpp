@@ -410,7 +410,8 @@ public:
     // Before load_bluetooth(): a radio on Bluetooth leaves none for the phones.
     void load_radio_source()
     {
-        external_ = BleRadio::supported() && read_radio_external();
+        source_on_file_ = read_radio_external();
+        external_       = BleRadio::supported() && source_on_file_;
         read_external_radio(ext_addr_, ext_name_);
         if (!is_bluetooth_address(ext_addr_)) ext_addr_.clear();
         ext_dirty_ = external_;
@@ -517,6 +518,7 @@ private:
     // A radio with Bluetooth of its own, used instead of the cap.
     BleRadio ext_;
     bool external_            = false;  // that radio is the one in use
+    bool source_on_file_      = false;  // what the setting was when last read
     bool ext_up_              = false;  // the link to it was working when last looked at
     bool ext_dirty_           = false;  // something about it changed since then
     std::string ext_addr_;              // which radio, by its Bluetooth address
@@ -1221,6 +1223,9 @@ void Proxy::external_changed()
             case BleRadio::State::Ready:
                 status = "ok";
                 break;
+            case BleRadio::State::Stopped:
+                status = "ext-stopped";
+                break;
         }
         note_radio_status(status);
     }
@@ -1233,17 +1238,22 @@ void Proxy::set_radio_source(bool external)
 {
     if (external && !BleRadio::supported()) external = false;
     if (external == external_) return;
-    if (!write_radio_external(external)) logf("cannot save %s: %s", radio_source_path().c_str(), strerror(errno));
+    if (write_radio_external(external)) {
+        source_on_file_ = external;
+    } else {
+        logf("cannot save %s: %s", radio_source_path().c_str(), strerror(errno));
+    }
     logf("radio: %s", external ? "one on Bluetooth" : "the LoRa cap");
     if (external) {
-        // One use of Bluetooth at a time: with the radio on it, phones come in over Wi-Fi.
-        if (bt_enabled_) {
-            write_flag(bluetooth_path(), false);
-            bt_enabled_ = false;
-            watch_bluetooth();
-        }
         upstream_close("another radio was picked");
         external_ = true;
+        // One use of Bluetooth at a time: with the radio on it, phones come in
+        // over Wi-Fi. The setting itself is kept for when the cap is back.
+        if (bt_enabled_) {
+            bt_enabled_ = false;
+            apps_dirty_ = true;
+            watch_bluetooth();
+        }
     } else {
         external_ = false;
         ext_.set_wanted(false);
@@ -1625,8 +1635,9 @@ void Proxy::on_control(Client& c, const std::string& request)
     if (request.rfind("extpick=", 0) == 0) {
         // The address, then what the radio calls itself.
         const size_t bar          = request.find('|');
-        const std::string address = request.substr(8, bar == std::string::npos ? bar : bar - 8);
+        std::string address       = request.substr(8, bar == std::string::npos ? bar : bar - 8);
         if (!is_bluetooth_address(address)) return;
+        for (char& ch : address) ch = static_cast<char>(toupper(static_cast<unsigned char>(ch)));
         std::string name = bar == std::string::npos ? "" : request.substr(bar + 1);
         for (char& ch : name) {
             if (static_cast<unsigned char>(ch) < 0x20) ch = ' ';
@@ -1645,14 +1656,15 @@ void Proxy::on_control(Client& c, const std::string& request)
         return;
     }
     if (request.rfind("extcode=", 0) == 0) {
-        // The code itself stays out of the log.
-        std::string digits = request.substr(8);
-        if (digits.size() > 16 || digits.find_first_not_of("0123456789") != std::string::npos) digits.clear();
-        ext_.give_code(digits);
+        // The code itself stays out of the log. An empty one calls the pairing
+        // off; anything that is no code is not passed on.
+        ext_.give_code(request.substr(8));
         return;
     }
     if (request == "extforget") {
         logf("radio on Bluetooth: %s forgotten", ext_addr_.c_str());
+        // The pairing is with the Bluetooth daemon, also while the cap is in use.
+        if (start_external()) ext_.set_radio(ext_addr_);
         ext_.forget();
         ext_addr_.clear();
         ext_name_.clear();
@@ -1818,8 +1830,13 @@ void Proxy::run()
             if (listen_fds_.empty()) start_listening();
             // 'meshzerod bluetooth on|off' does the same for Bluetooth.
             // With both switched on, as only editing the files can do, the network stays.
-            // 'meshzerod radio cap|bluetooth' picks the radio.
-            set_radio_source(read_radio_external());
+            // 'meshzerod radio cap|bluetooth' picks the radio: acted on when
+            // the setting changes, not for as long as it differs.
+            const bool on_file = read_radio_external();
+            if (on_file != source_on_file_) {
+                source_on_file_ = on_file;
+                set_radio_source(on_file);
+            }
             const bool was_on = bt_enabled_, was_pin = bt_pin_;
             bt_enabled_ = read_flag(bluetooth_path(), false) && !net_access_ && !external_;
             bt_pin_     = read_flag(bluetooth_pin_path(), true);

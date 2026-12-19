@@ -20,7 +20,9 @@ class BleRadio {
 public:
     // Searching: not seen yet. NeedsCode: the radio shows a code, or has a
     // fixed one, that has to be typed here before it lets anybody in.
-    enum class State { Off, Searching, Connecting, Pairing, NeedsCode, Ready };
+    // Stopped: it did not work out, see why(); picking the radio again is
+    // what starts another try.
+    enum class State { Off, Searching, Connecting, Pairing, NeedsCode, Ready, Stopped };
 
     // A Meshtastic radio the Bluetooth daemon has seen or knows.
     struct Found {
@@ -61,7 +63,8 @@ public:
     bool scanning() const;
     const std::vector<Found>& found() const;
     // The code the radio asks for, six digits. An empty one calls the pairing off.
-    void give_code(const std::string& digits);
+    // False when that is not a code it can be given.
+    bool give_code(const std::string& digits);
     // Makes the Bluetooth daemon forget the radio, its pairing included.
     void forget();
     // Lets the radio go and connects again, when it stopped answering.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "daemon/bleradio.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +33,8 @@ const char* ble_radio_state_name(BleRadio::State state)
             return "code";
         case BleRadio::State::Ready:
             return "ready";
+        case BleRadio::State::Stopped:
+            return "stopped";
     }
     return "off";
 }
@@ -52,11 +55,23 @@ constexpr char kBluez[]     = "org.bluez";
 constexpr char kDevice[]    = "org.bluez.Device1";
 constexpr char kChar[]      = "org.bluez.GattCharacteristic1";
 
-// While there is no link, the Bluetooth daemon is asked this often what it knows.
-constexpr uint64_t kLookEveryMs = 1000;
-constexpr uint64_t kRetryMs     = 5000;
-// A read with nothing announced, in case an announcement was missed.
-constexpr uint64_t kDrainEveryMs = 5000;
+// While there is no link, the Bluetooth daemon is asked this often what it
+// knows; less often once the radio has been away for a while.
+constexpr uint64_t kLookEveryMs  = 1000;
+constexpr uint64_t kLookSlowMs   = 5000;
+constexpr uint64_t kLookSlowAfterMs = 60000;
+constexpr uint64_t kRetryMs      = 5000;
+// A link that stopped working is taken up again after this long, and longer
+// each time it fails without anything having come through.
+constexpr uint64_t kAgainMs    = 2000;
+constexpr uint64_t kAgainMaxMs = 60000;
+// After this many tries in a row at which the radio let nothing through, or
+// at which pairing failed, it is left alone until it is picked again.
+constexpr int kMaxFailures = 3;
+// A read with nothing announced, in case an announcement was missed; more
+// often when the radio could not be asked to announce.
+constexpr uint64_t kDrainEveryMs   = 5000;
+constexpr uint64_t kDrainUntoldMs  = 1000;
 // Connecting waits for the radio to be heard; pairing for a code to be typed.
 constexpr uint64_t kConnectTimeoutUs = 45ull * 1000 * 1000;
 constexpr uint64_t kPairTimeoutUs    = 150ull * 1000 * 1000;
@@ -163,8 +178,13 @@ struct BleRadio::Impl {
 
     bool looking       = false;  // asked what it knows, not answered yet
     uint64_t look_ms   = 0;      // when to ask next
-    bool busy          = false;  // connecting or pairing, not answered yet
-    uint64_t retry_ms  = 0;      // earliest next try at either
+    uint64_t since_ms  = 0;      // since when a link is being worked on
+    sd_bus_slot* busy  = nullptr;  // connecting or pairing, not answered yet
+    bool pairing_call  = false;  // ... and which of the two
+    uint64_t retry_ms  = 0;      // earliest next try at anything
+    int io_failures    = 0;      // links in a row that let nothing through
+    int pair_failures  = 0;      // pairings in a row that failed
+    bool told          = true;   // the radio announces what there is to read
     bool discovering   = false;
     bool discovery_busy = false;
 
@@ -196,13 +216,35 @@ struct BleRadio::Impl {
     }
 
     int call(const std::string& object, const char* iface, const char* member, sd_bus_message_handler_t reply,
-             uint64_t timeout_us = 0)
+             uint64_t timeout_us = 0, sd_bus_slot** slot = nullptr)
     {
         sd_bus_message* m = nullptr;
         int r             = sd_bus_message_new_method_call(bus, &m, kBluez, object.c_str(), iface, member);
-        if (r >= 0) r = sd_bus_call_async(bus, nullptr, m, reply, this, timeout_us);
+        if (r >= 0) r = sd_bus_call_async(bus, slot, m, reply, this, timeout_us);
         sd_bus_message_unref(m);
         return r;
+    }
+
+    // What the Bluetooth daemon calls a device, known or not.
+    std::string device_path(const std::string& of) const
+    {
+        std::string p = adapter + "/dev_" + of;
+        for (size_t i = adapter.size(); i < p.size(); ++i) {
+            if (p[i] == ':') p[i] = '_';
+        }
+        return p;
+    }
+
+    // Ends the link on the Bluetooth daemon's side, a connection or pairing
+    // still on its way included: a radio left connected here cannot be
+    // reached by anything else.
+    void hang_up()
+    {
+        if (!bus || path.empty()) return;
+        if (busy && pairing_call) call(path, kDevice, "CancelPairing", on_ignored_reply);
+        if (busy || connected) call(path, kDevice, "Disconnect", on_ignored_reply);
+        // Its answer is of no interest any more.
+        busy = sd_bus_slot_unref(busy);
     }
 
     void drop_code_request(bool reply)
@@ -227,14 +269,23 @@ struct BleRadio::Impl {
         read_again = false;
     }
 
-    // The link went away, or never got as far as working.
+    // The link went away, or stopped working: it is ended for good measure
+    // and taken up again after a while.
     void lost(const std::string& reason)
     {
-        const bool had = state == State::Ready;
+        const uint64_t now = now_ms();
+        hang_up();
         clear_link();
         drop_code_request(true);
-        retry_ms = now_ms() + (had ? 2000 : kRetryMs);
-        look_ms  = 0;
+        // A link that keeps coming up and letting nothing through is one the
+        // radio does not accept, as after it was reset and forgot this device.
+        if (state == State::Ready && ++io_failures >= kMaxFailures) {
+            stop_trying(reason.empty() ? "the radio lets nothing through" : reason + ". If the radio was reset, forget it here and pair again");
+            return;
+        }
+        retry_ms = now + std::min<uint64_t>(kAgainMs << std::min(io_failures, 8), kAgainMaxMs);
+        look_ms  = retry_ms;
+        since_ms = now;
         why      = reason;
         state    = wanted && !address.empty() ? State::Connecting : State::Off;
         changed();
@@ -243,19 +294,33 @@ struct BleRadio::Impl {
     // Lets the radio go: nobody needs it, or another one was picked.
     void release()
     {
-        if (bus && connected && !path.empty()) call(path, kDevice, "Disconnect", on_ignored_reply);
+        hang_up();
         clear_link();
         drop_code_request(true);
-        busy = false;
         why.clear();
         set_state(State::Off);
+    }
+
+    // Gives up until the radio is picked again, and says why.
+    void stop_trying(const std::string& reason)
+    {
+        held = true;
+        hang_up();
+        clear_link();
+        drop_code_request(true);
+        why   = reason;
+        state = State::Stopped;
+        changed();
+        apply_discovery();
     }
 
     // ---- looking for radios ------------------------------------------
     void apply_discovery()
     {
         if (!bus || discovery_busy) return;
-        const bool want = scanning || (wanted && !address.empty() && !connected && !held);
+        // For the radio asked for, only until it has been seen: looking and
+        // connecting at once do not go well together on small adapters.
+        const bool want = scanning || (wanted && !address.empty() && !known && !held);
         if (want == discovering) return;
         discovery_busy = true;
         if (!want) {
@@ -292,8 +357,9 @@ struct BleRadio::Impl {
 
     void look()
     {
+        const uint64_t now = now_ms();
         looking = true;
-        look_ms = now_ms() + kLookEveryMs;
+        look_ms = now + (scanning || now - since_ms < kLookSlowAfterMs ? kLookEveryMs : kLookSlowMs);
         if (call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", on_objects) < 0) looking = false;
     }
 
@@ -405,7 +471,8 @@ struct BleRadio::Impl {
     {
         if (!bus) return;
         if (!wanted || address.empty()) {
-            if (state != State::Off || connected) release();
+            // After giving up the radio was let go already, and why still counts.
+            if (!held && (state != State::Off || connected || busy)) release();
             apply_discovery();
             return;
         }
@@ -417,18 +484,18 @@ struct BleRadio::Impl {
         }
         const uint64_t now = now_ms();
         if (!connected) {
-            if (state == State::Off || state == State::Searching) set_state(State::Connecting);
-            if (now < retry_ms) return;
-            busy = true;
             set_state(State::Connecting);
-            if (call(path, kDevice, "Connect", on_connected, kConnectTimeoutUs) < 0) busy = false;
+            // Not while still looking around, unless that was asked for.
+            if (now < retry_ms || (!scanning && (discovering || discovery_busy))) return;
+            pairing_call = false;
+            if (call(path, kDevice, "Connect", on_connected, kConnectTimeoutUs, &busy) < 0) busy = nullptr;
             return;
         }
         if (!paired) {
             if (now < retry_ms) return;
-            busy = true;
             set_state(State::Pairing);
-            if (call(path, kDevice, "Pair", on_paired, kPairTimeoutUs) < 0) busy = false;
+            pairing_call = true;
+            if (call(path, kDevice, "Pair", on_paired, kPairTimeoutUs, &busy) < 0) busy = nullptr;
             return;
         }
         if (!resolved) {
@@ -440,54 +507,91 @@ struct BleRadio::Impl {
             set_why("it does not offer the Meshtastic service");
             return;
         }
-        call(from_num, kChar, "StartNotify", on_ignored_reply);
+        // A link that just failed is given a moment before it is used again.
+        if (now < retry_ms) {
+            set_state(State::Connecting);
+            return;
+        }
+        told = true;
+        call(from_num, kChar, "StartNotify", on_notify_started);
         why.clear();
-        drain_ms = now + kDrainEveryMs;
+        pair_failures = 0;
+        drain_ms      = now + kDrainEveryMs;
         set_state(State::Ready);
-        apply_discovery();
     }
 
     static int on_connected(sd_bus_message* m, void* ud, sd_bus_error*)
     {
         Impl* self = static_cast<Impl*>(ud);
-        self->busy = false;
+        self->busy = sd_bus_slot_unref(self->busy);
         const sd_bus_error* e = sd_bus_message_get_error(m);
-        if (e) {
+        self->look_ms = 0;
+        if (!e || error_is(e, "org.bluez.Error.AlreadyConnected")) return 0;
+        // The Bluetooth daemon connecting by itself at the same moment is no
+        // failure; it only has to be left to it for a moment.
+        if (error_is(e, "org.bluez.Error.InProgress")) {
+            self->retry_ms = now_ms() + kAgainMs;
+        } else {
             self->retry_ms = now_ms() + kRetryMs;
             self->set_why(std::string("cannot connect: ") + (e->message && e->message[0] ? e->message : "no answer"));
         }
-        self->look_ms = 0;
+        self->look_ms = self->retry_ms;
         return 0;
     }
 
     static int on_paired(sd_bus_message* m, void* ud, sd_bus_error*)
     {
         Impl* self = static_cast<Impl*>(ud);
-        self->busy = false;
+        self->busy = sd_bus_slot_unref(self->busy);
         self->drop_code_request(false);
         const sd_bus_error* e = sd_bus_message_get_error(m);
-        if (e && !error_is(e, "org.bluez.Error.AlreadyExists")) {
-            self->retry_ms = now_ms() + kRetryMs;
-            if (error_is(e, "org.bluez.Error.AuthenticationFailed")) {
-                self->why = "the code was not accepted";
-            } else if (error_is(e, "org.bluez.Error.AuthenticationCanceled") || self->held) {
-                self->why = "pairing was called off";
-            } else {
-                self->why = std::string("cannot pair: ") + (e->message && e->message[0] ? e->message : "no answer");
-            }
-            if (self->state == State::NeedsCode || self->state == State::Pairing) self->state = State::Connecting;
-            self->changed();
-        } else if (self->state == State::NeedsCode) {
-            self->set_state(State::Pairing);
+        self->retry_ms        = now_ms() + kRetryMs;
+        self->look_ms         = 0;
+        if (!e || error_is(e, "org.bluez.Error.AlreadyExists")) {
+            self->retry_ms = 0;
+            if (self->state == State::NeedsCode) self->set_state(State::Pairing);
+            return 0;
         }
-        self->look_ms = 0;
+        // The radio asked for it first: that pairing is the one to wait for.
+        if (error_is(e, "org.bluez.Error.InProgress")) return 0;
+        std::string reason;
+        if (error_is(e, "org.bluez.Error.AuthenticationFailed")) {
+            reason = "the code was not accepted";
+        } else if (error_is(e, "org.bluez.Error.AuthenticationCanceled")) {
+            reason = "pairing was called off";
+        } else if (error_is(e, "org.bluez.Error.AuthenticationTimeout")) {
+            reason = "the code was not typed in time";
+        } else {
+            reason = std::string("cannot pair: ") + (e->message && e->message[0] ? e->message : "no answer");
+        }
+        // Not for ever: each try makes a radio with a screen show a new code.
+        if (++self->pair_failures >= kMaxFailures) {
+            self->pair_failures = 0;
+            self->stop_trying(reason);
+            return 0;
+        }
+        self->why   = reason;
+        self->state = State::Connecting;
+        self->changed();
+        return 0;
+    }
+
+    static int on_notify_started(sd_bus_message* m, void* ud, sd_bus_error*)
+    {
+        Impl* self = static_cast<Impl*>(ud);
+        // Without announcements, what the radio has is asked for more often.
+        if (sd_bus_message_is_method_error(m, nullptr)) self->told = false;
         return 0;
     }
 
     // ---- pairing: what the Bluetooth daemon asks of us ----------------
+    // Only the radio that was picked, and only while a link to it is being
+    // made: this agent answers for every pairing nobody else answers for. The
+    // radio may ask to pair before this side does.
     bool pairing_with(const char* device) const
     {
-        return (state == State::Pairing || state == State::NeedsCode) && device && path == device;
+        const bool making = state == State::Connecting || state == State::Pairing || state == State::NeedsCode;
+        return making && wanted && !held && device && !path.empty() && path == device;
     }
     static int on_request_code(sd_bus_message* m, void* ud, sd_bus_error* error)
     {
@@ -499,6 +603,8 @@ struct BleRadio::Impl {
         self->drop_code_request(true);
         self->code_request = sd_bus_message_ref(m);
         self->code_is_text = strcmp(sd_bus_message_get_member(m), "RequestPinCode") == 0;
+        // Whichever side started it, this is pairing from here on.
+        self->state = State::Pairing;
         self->set_state(State::NeedsCode);
         // Answered once the code has been typed.
         return 1;
@@ -515,6 +621,18 @@ struct BleRadio::Impl {
     }
     static int on_agent_ok(sd_bus_message* m, void*, sd_bus_error*)
     {
+        return sd_bus_reply_method_return(m, "");
+    }
+    static int on_authorize_service(sd_bus_message* m, void* ud, sd_bus_error* error)
+    {
+        Impl* self         = static_cast<Impl*>(ud);
+        const char* device = nullptr;
+        const char* uuid   = nullptr;
+        const int r        = sd_bus_message_read(m, "os", &device, &uuid);
+        if (r < 0) return r;
+        if (!device || self->path.empty() || self->path != device) {
+            return sd_bus_error_set(error, "org.bluez.Error.Rejected", "Not the radio in use");
+        }
         return sd_bus_reply_method_return(m, "");
     }
     static int on_agent_cancel(sd_bus_message* m, void* ud, sd_bus_error*)
@@ -548,10 +666,21 @@ struct BleRadio::Impl {
                 return true;
             });
             if (gone && self->state == State::Ready) {
+                // Out of reach is nobody's fault: nothing is counted against the link.
+                self->io_failures = 0;
+                self->state       = State::Connecting;
                 self->lost("the radio went out of reach");
-            } else {
+            } else if (now_ms() >= self->retry_ms) {
                 self->look_ms = 0;
             }
+        } else if (strcmp(iface, "org.bluez.Adapter1") == 0 && self->adapter == path) {
+            // Switched off, or the search was ended for us: it has to be asked for again.
+            each_property(m, [&](const char* key) {
+                bool on = true;
+                if ((strcmp(key, "Discovering") != 0 && strcmp(key, "Powered") != 0) || !read_bool(m, on)) return false;
+                if (!on) self->discovering = false;
+                return true;
+            });
         }
         return 0;
     }
@@ -562,10 +691,15 @@ struct BleRadio::Impl {
         const char *name = nullptr, *before = nullptr, *after = nullptr;
         if (sd_bus_message_read(m, "sss", &name, &before, &after) < 0) return 0;
         self->discovering = self->discovery_busy = false;
-        self->busy = self->looking = false;
-        self->known                = false;
+        self->busy    = sd_bus_slot_unref(self->busy);
+        self->looking = false;
+        self->known   = false;
         if (after && after[0]) self->register_agent();
-        if (self->state != State::Off) self->lost("the system's Bluetooth service restarted");
+        if (self->state != State::Off && self->state != State::Stopped) {
+            // Not the radio's doing: nothing is counted against the link.
+            self->state = State::Connecting;
+            self->lost("the system's Bluetooth service restarted");
+        }
         return 0;
     }
     static int on_ignored_reply(sd_bus_message*, void*, sd_bus_error*)
@@ -578,6 +712,10 @@ struct BleRadio::Impl {
         // KeyboardDisplay: this side can type the code a radio shows.
         sd_bus_call_method_async(bus, nullptr, kBluez, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent",
                                  on_ignored_reply, this, "os", kAgentPath, "KeyboardDisplay");
+        // Also for a pairing the radio asks for by itself, right after
+        // connecting, which goes to the default agent and no other.
+        sd_bus_call_method_async(bus, nullptr, kBluez, "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent",
+                                 on_ignored_reply, this, "o", kAgentPath);
     }
 
     // ---- the link itself -----------------------------------------------
@@ -620,6 +758,7 @@ struct BleRadio::Impl {
             return 0;
         }
         const std::string payload(static_cast<const char*>(data), len);
+        self->io_failures = 0;
         if (self->h.on_from_radio) self->h.on_from_radio(payload);
         self->start_read();
         return 0;
@@ -668,7 +807,7 @@ const sd_bus_vtable* BleRadio::Impl::agent_vtable()
         SD_BUS_METHOD("DisplayPasskey", "ouq", "", on_agent_ok, SD_BUS_VTABLE_UNPRIVILEGED),
         SD_BUS_METHOD("RequestConfirmation", "ou", "", on_confirm, SD_BUS_VTABLE_UNPRIVILEGED),
         SD_BUS_METHOD("RequestAuthorization", "o", "", on_confirm, SD_BUS_VTABLE_UNPRIVILEGED),
-        SD_BUS_METHOD("AuthorizeService", "os", "", on_agent_ok, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("AuthorizeService", "os", "", on_authorize_service, SD_BUS_VTABLE_UNPRIVILEGED),
         SD_BUS_METHOD("Cancel", "", "", on_agent_cancel, SD_BUS_VTABLE_UNPRIVILEGED),
         SD_BUS_VTABLE_END,
     };
@@ -728,15 +867,15 @@ void BleRadio::stop()
 {
     Impl& s = *impl_;
     if (!s.bus) return;
-    if (s.connected && !s.path.empty()) s.call(s.path, kDevice, "Disconnect", Impl::on_ignored_reply);
+    s.hang_up();
     s.clear_link();
     s.drop_code_request(true);
     // Closing the connection ends the search and takes the pairing agent with it.
     sd_bus_flush_close_unref(s.bus);
     s.bus         = nullptr;
     s.discovering = s.discovery_busy = false;
-    s.busy = s.looking = false;
-    s.known            = false;
+    s.looking     = false;
+    s.known       = false;
     s.found.clear();
     s.state = State::Off;
 }
@@ -751,10 +890,21 @@ void BleRadio::set_radio(const std::string& address)
     Impl& s                = *impl_;
     const std::string next = upper(address);
     // Picking the same radio again is asking for another try.
-    s.held     = false;
-    s.retry_ms = 0;
-    s.look_ms  = 0;
-    if (next == s.address) return;
+    s.retry_ms      = 0;
+    s.look_ms       = 0;
+    s.since_ms      = now_ms();
+    s.io_failures   = 0;
+    s.pair_failures = 0;
+    if (next == s.address) {
+        if (s.held) {
+            s.held = false;
+            s.why.clear();
+            s.set_state(State::Off);
+            if (s.bus) s.step();
+        }
+        return;
+    }
+    s.held = false;
     if (s.bus) s.release();
     s.address = next;
     s.known   = false;
@@ -772,8 +922,18 @@ void BleRadio::set_wanted(bool wanted)
 {
     Impl& s = *impl_;
     if (wanted == s.wanted) return;
-    s.wanted  = wanted;
-    s.look_ms = 0;
+    s.wanted   = wanted;
+    s.look_ms  = 0;
+    s.since_ms = now_ms();
+    // Somebody needing the radio again is a reason for another try.
+    if (wanted && s.held) {
+        s.held          = false;
+        s.io_failures   = 0;
+        s.pair_failures = 0;
+        s.retry_ms      = 0;
+        s.why.clear();
+        s.set_state(State::Off);
+    }
     if (s.bus) s.step();
 }
 
@@ -798,43 +958,52 @@ const std::vector<BleRadio::Found>& BleRadio::found() const
     return impl_->found;
 }
 
-void BleRadio::give_code(const std::string& digits)
+bool BleRadio::give_code(const std::string& digits)
 {
     Impl& s = *impl_;
-    if (!s.code_request) return;
+    if (!s.code_request) return false;
     if (digits.empty()) {
         // Not tried again until the radio is picked once more.
-        s.held = true;
-        s.drop_code_request(true);
-    } else {
-        if (s.code_is_text) {
-            sd_bus_reply_method_return(s.code_request, "s", digits.c_str());
-        } else {
-            sd_bus_reply_method_return(s.code_request, "u", static_cast<uint32_t>(strtoul(digits.c_str(), nullptr, 10)));
-        }
-        s.drop_code_request(false);
+        s.stop_trying("pairing was called off");
+        return true;
     }
+    // A passkey is six digits at most; an older kind of code may be longer.
+    if (digits.find_first_not_of("0123456789") != std::string::npos || digits.size() > (s.code_is_text ? 16u : 6u)) {
+        return false;
+    }
+    if (s.code_is_text) {
+        sd_bus_reply_method_return(s.code_request, "s", digits.c_str());
+    } else {
+        sd_bus_reply_method_return(s.code_request, "u", static_cast<uint32_t>(strtoul(digits.c_str(), nullptr, 10)));
+    }
+    s.drop_code_request(false);
     s.set_state(State::Pairing);
+    return true;
 }
 
 void BleRadio::forget()
 {
     Impl& s = *impl_;
-    if (!s.bus || s.path.empty()) return;
+    if (!s.bus || s.address.empty()) return;
+    // Also when the Bluetooth daemon has not been asked about it yet.
+    const std::string path = s.path.empty() ? s.device_path(s.address) : s.path;
+    s.busy = sd_bus_slot_unref(s.busy);
     sd_bus_call_method_async(s.bus, nullptr, kBluez, s.adapter.c_str(), "org.bluez.Adapter1", "RemoveDevice",
-                             Impl::on_ignored_reply, &s, "o", s.path.c_str());
+                             Impl::on_ignored_reply, &s, "o", path.c_str());
     s.clear_link();
     s.drop_code_request(true);
     s.known = s.paired = false;
+    s.held             = false;
     s.path.clear();
-    if (s.state != State::Off) s.lost("");
+    s.why.clear();
+    s.set_state(State::Off);
 }
 
 void BleRadio::reconnect(const char* why)
 {
     Impl& s = *impl_;
-    if (!s.bus || s.state == State::Off) return;
-    if (s.connected && !s.path.empty()) s.call(s.path, kDevice, "Disconnect", Impl::on_ignored_reply);
+    if (!s.bus || s.state == State::Off || s.state == State::Stopped) return;
+    s.connected = true;  // as far as hanging up goes
     s.lost(why);
 }
 
@@ -904,7 +1073,7 @@ void BleRadio::process()
     const bool linking = s.wanted && !s.address.empty() && s.state != State::Ready && !s.held;
     if ((linking || s.scanning) && !s.looking && now >= s.look_ms) s.look();
     if (s.state == State::Ready && now >= s.drain_ms) {
-        s.drain_ms = now + kDrainEveryMs;
+        s.drain_ms = now + (s.told ? kDrainEveryMs : kDrainUntoldMs);
         s.need_read();
     }
     sd_bus_flush(s.bus);
@@ -948,7 +1117,10 @@ const std::vector<BleRadio::Found>& BleRadio::found() const
 {
     return impl_->found;
 }
-void BleRadio::give_code(const std::string&) {}
+bool BleRadio::give_code(const std::string&)
+{
+    return false;
+}
 void BleRadio::forget() {}
 void BleRadio::reconnect(const char*) {}
 BleRadio::State BleRadio::state() const

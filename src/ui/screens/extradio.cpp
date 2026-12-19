@@ -24,6 +24,7 @@ std::string status_text(const Mesh& m)
     if (s == "connecting") return "connecting";
     if (s == "pairing") return "pairing";
     if (s == "code") return "waiting for its code";
+    if (s == "stopped") return "not connected";
     return m.ext_addr.empty() ? "no radio picked" : "idle";
 }
 
@@ -115,7 +116,7 @@ public:
         const std::string name = mesh.ext_name.empty() ? "the radio" : ui::clean(mesh.ext_name, true);
         help_ = ui::label(root,
                           "Type the code shown on " + name +
-                              ". A radio without a screen uses 123456 unless that was changed.",
+                              " within half a minute. A radio without a screen uses 123456 unless that was changed.",
                           ui::c_dim());
         lv_obj_set_pos(help_, 8, 36);
         lv_obj_set_width(help_, kContentW - 16);
@@ -238,8 +239,10 @@ public:
                 "Find radios lists the ones in reach. Pick one and it connects. If it asks for a code, the radio "
                 "shows six digits to type here, or uses 123456 when it has no screen and the code was never "
                 "changed. A radio set to no PIN asks for nothing.\n\n"
-                "When the radio is in reach again, the link comes back by itself. Forget this radio drops the "
-                "pairing, and the radio should forget this device too.\n\n"
+                "When the radio is in reach again, the link comes back by itself. After three tries that fail, "
+                "MeshZero stops and says why; Try again starts over. Forget this radio drops the pairing, and the "
+                "radio should forget this device too. Do that when the radio was reset and no longer lets this "
+                "device in.\n\n"
                 "While a radio is used over Bluetooth, phones cannot connect to this device over Bluetooth. Wi-Fi "
                 "still works."));
             return true;

@@ -78,6 +78,8 @@ public:
                 text = "Connecting to " + radio + "...";
             } else if (note == "ext-pair" || note == "ext-code") {
                 text = "Pairing with " + radio + "...";
+            } else if (note == "ext-stopped") {
+                text = "Not connected to " + radio + "\n\nSetup > Radio says why, and tries again.";
             } else if (mesh.state() == LinkState::Syncing || note == "starting" || note == "stopped") {
                 text = "Starting radio...";
             } else if (mesh.cap_missing()) {

@@ -122,6 +122,7 @@ std::string Mesh::offline_text()
     if (note == "ext-search") return "finding radio";
     if (note == "ext-connect") return "connecting";
     if (note == "ext-pair" || note == "ext-code") return "pairing";
+    if (note == "ext-stopped") return "not connected";
     return "radio offline";
 }
 
@@ -185,11 +186,18 @@ void Mesh::send_to_radio(const meshtastic_ToRadio& msg)
     out_ += frame_wrap(pb_encode_msg(meshtastic_ToRadio_fields, msg));
 }
 
+// Picking the radio has to work with no radio, when the service drops its
+// clients now and then: those requests wait for the link, and saying one
+// twice does no harm. Nothing else is kept, least of all deleting messages.
+static bool control_waits(const std::string& request)
+{
+    return request.rfind("src=", 0) == 0 || request.rfind("ext", 0) == 0;
+}
+
 void Mesh::send_control(const std::string& request)
 {
-    // The service drops its clients now and then, and a radio need not be there
-    // for the settings to work: keep the request until the link is up.
     if (fd_ < 0 || state_ == LinkState::Connecting || state_ == LinkState::Disconnected) {
+        if (!control_waits(request)) return;
         pending_control_.push_back(request);
         while (pending_control_.size() > 8) pending_control_.pop_front();
         return;
@@ -204,9 +212,9 @@ void Mesh::send_control(const std::string& request)
     memcpy(p.decoded.payload.bytes, text.data(), text.size());
     p.decoded.payload.size = static_cast<pb_size_t>(text.size());
     send_to_radio(msg);
-    // The service answers any request with its settings; until then it may
-    // not have got this one.
-    if (request == "net?") return;  // asked again at every connection anyway
+    // The service answers these with its settings; until then it may not have
+    // got this one. A code is typed once: it is not said again later.
+    if (!control_waits(request) || request.rfind("extcode=", 0) == 0) return;
     sent_control_.push_back(request);
     while (sent_control_.size() > 8) sent_control_.pop_front();
 }
