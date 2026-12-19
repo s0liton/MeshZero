@@ -291,6 +291,9 @@ constexpr Replacement kReplacements[] = {
 // each code point is looked up once.
 bool font_has(uint32_t cp)
 {
+    // The Hangul font has every syllable or is missing, and there are more
+    // syllables than the table below holds, so one of them answers for all.
+    if (cp >= 0xAC00 && cp <= 0xD7A3) cp = 0xAC00;
     static std::unordered_map<uint32_t, bool> known;
     const auto it = known.find(cp);
     if (it != known.end()) return it->second;

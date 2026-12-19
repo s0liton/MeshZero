@@ -72,7 +72,12 @@ to render characters outside ASCII. `NotoEmoji-Medium.ttf` (SIL Open Font
 License 1.1, Copyright 2013 Google LLC) is installed next to them for emoji.
 It is a fixed-weight copy (weight 500) made from the variable Noto Emoji font
 at https://github.com/google/fonts/tree/main/ofl/notoemoji with fontTools, and
-is kept in `assets/fonts` together with its license. The license texts are
+is kept in `assets/fonts` together with its license. `NotoSansKR-Hangul.ttf`
+(SIL Open Font License 1.1, Copyright 2014-2021 Adobe) is installed there too
+for Korean. It is a fixed-weight copy (weight 500) of the variable Noto Sans
+KR font at https://github.com/google/fonts/tree/main/ofl/notosanskr, cut down
+to the Hangul syllables and compatibility jamo by `tools/gen_hangul_font.py`,
+and is kept in `assets/fonts` together with its license. The license texts are
 installed in `/usr/share/doc/meshzero/font-licenses`.
 
 ## Map tiles
