@@ -4,35 +4,43 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /*
  * ASCII and the UI symbols come from LVGL's pre-rendered Montserrat. Anything
  * else (accents, Cyrillic, Greek, ...) is rendered on demand from TrueType
  * files: Montserrat first so text keeps one typeface, then DejaVu Sans for
- * the wider character set, then Noto Emoji (single colour) for emoji.
+ * the wider character set, then Noto Sans KR for Hangul, then Noto Emoji
+ * (single colour) for emoji.
  */
 
 static lv_font_t g_main;
 static lv_font_t g_small;
 static bool g_ready = false;
 
+/*
+ * Mapped rather than read: only the parts of a face that are drawn are ever
+ * loaded, so the 2.3 MB of Hangul costs next to nothing until Korean shows up,
+ * and the pages can be dropped again under memory pressure.
+ */
 static void* read_file(const char* path, size_t* size)
 {
-    FILE* f = fopen(path, "rb");
-    if (!f) return NULL;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
     void* data = NULL;
-    if (fseek(f, 0, SEEK_END) == 0) {
-        const long len = ftell(f);
-        if (len > 0 && fseek(f, 0, SEEK_SET) == 0) {
-            data = malloc((size_t)len);
-            if (data && fread(data, 1, (size_t)len, f) != (size_t)len) {
-                free(data);
-                data = NULL;
-            }
-            *size = (size_t)len;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size > 0) {
+        data = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (data == MAP_FAILED) {
+            data = NULL;
+        } else {
+            *size = (size_t)st.st_size;
         }
     }
-    fclose(f);
+    close(fd);
     return data;
 }
 
@@ -60,41 +68,26 @@ static void* find_font(const char* name, size_t* size)
 typedef struct {
     const void* data;
     size_t size;
-} blob_t;
+    int grow; /* pixels added to the text size, for faces that draw small */
+} face_t;
 
-/* Builds base -> Montserrat TTF -> DejaVu TTF -> Noto Emoji TTF, skipping whatever is missing. */
-static void chain(lv_font_t* font, const lv_font_t* base, int size, const void* montserrat, size_t montserrat_size,
-                  const void* dejavu, size_t dejavu_size, blob_t emoji)
+/* Hangs the faces that were found behind base, in order. */
+static void chain(lv_font_t* font, const lv_font_t* base, int size, const face_t* faces, size_t count)
 {
     *font = *base;
-    lv_font_t* tail = font;
 #if LV_USE_TINY_TTF
-    if (montserrat) {
-        lv_font_t* ttf = lv_tiny_ttf_create_data(montserrat, montserrat_size, size);
-        if (ttf) {
-            tail->fallback = ttf;
-            tail           = ttf;
-        }
-    }
-    if (dejavu) {
-        lv_font_t* ttf = lv_tiny_ttf_create_data(dejavu, dejavu_size, size);
-        if (ttf) {
-            tail->fallback = ttf;
-            tail           = ttf;
-        }
-    }
-    if (emoji.data) {
-        lv_font_t* ttf = lv_tiny_ttf_create_data(emoji.data, emoji.size, size + 1);
-        if (ttf) tail->fallback = ttf;
+    lv_font_t* tail = font;
+    for (size_t i = 0; i < count; ++i) {
+        if (!faces[i].data) continue;
+        lv_font_t* ttf = lv_tiny_ttf_create_data(faces[i].data, faces[i].size, size + faces[i].grow);
+        if (!ttf) continue;
+        tail->fallback = ttf;
+        tail           = ttf;
     }
 #else
-    (void)emoji;
     (void)size;
-    (void)montserrat;
-    (void)montserrat_size;
-    (void)dejavu;
-    (void)dejavu_size;
-    (void)tail;
+    (void)faces;
+    (void)count;
 #endif
 }
 
@@ -102,14 +95,18 @@ static void init(void)
 {
     if (g_ready) return;
     g_ready = true;
-    size_t montserrat_size = 0, dejavu_size = 0;
-    /* The buffers back the fonts for the life of the process. */
-    const void* montserrat = find_font("Montserrat-Medium.ttf", &montserrat_size);
-    const void* dejavu     = find_font("DejaVuSans.ttf", &dejavu_size);
-    blob_t emoji           = {NULL, 0};
-    emoji.data             = find_font("NotoEmoji-Medium.ttf", &emoji.size);
-    chain(&g_main, &lv_font_montserrat_12, 12, montserrat, montserrat_size, dejavu, dejavu_size, emoji);
-    chain(&g_small, &lv_font_montserrat_10, 10, montserrat, montserrat_size, dejavu, dejavu_size, emoji);
+    /* The mappings back the fonts for the life of the process. */
+    face_t faces[] = {
+        {NULL, 0, 0}, /* Montserrat */
+        {NULL, 0, 0}, /* DejaVu Sans */
+        {NULL, 0, 0}, /* Noto Sans KR, Hangul only */
+        {NULL, 0, 1}, /* Noto Emoji */
+    };
+    const char* files[] = {"Montserrat-Medium.ttf", "DejaVuSans.ttf", "NotoSansKR-Hangul.ttf", "NotoEmoji-Medium.ttf"};
+    const size_t count  = sizeof(faces) / sizeof(faces[0]);
+    for (size_t i = 0; i < count; ++i) faces[i].data = find_font(files[i], &faces[i].size);
+    chain(&g_main, &lv_font_montserrat_12, 12, faces, count);
+    chain(&g_small, &lv_font_montserrat_10, 10, faces, count);
 }
 
 const lv_font_t* mz_font_main(void)

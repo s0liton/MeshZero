@@ -16,10 +16,13 @@ if(TARGET meshzero)
     install(FILES
         "${MESHZERO_FONT_SOURCE_DIR}/Montserrat-Medium.ttf"
         "${MESHZERO_FONT_SOURCE_DIR}/DejaVuSans.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/NotoSansKR-Hangul.ttf"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/NotoEmoji-Medium.ttf"
         DESTINATION /usr/share/meshzero/fonts)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/NotoEmoji-OFL.txt"
         DESTINATION /usr/share/doc/meshzero/font-licenses/NotoEmoji RENAME OFL.txt)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/NotoSansKR-OFL.txt"
+        DESTINATION /usr/share/doc/meshzero/font-licenses/NotoSansKR RENAME OFL.txt)
     install(DIRECTORY
         "${MESHZERO_FONT_SOURCE_DIR}/font_license/Montserrat"
         "${MESHZERO_FONT_SOURCE_DIR}/font_license/DejaVuSans"

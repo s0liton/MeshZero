@@ -215,6 +215,9 @@ public:
     int bluetooth_paired = 0;     // phones paired
     std::string bluetooth_peer;   // the name of a connected phone
     int network_conn     = 0;     // apps connected from other devices over the network
+    // A new phone may pair until then (as now_ms() counts), 0 when none may.
+    uint64_t bluetooth_pair_until = 0;
+    void set_bluetooth_pairing(bool open);
     void set_bluetooth_pin(bool on);
     // Drops the pairing with every phone. Each phone has to forget this
     // device as well before it can pair again.
@@ -224,6 +227,32 @@ public:
     enum AppConnection { kAppOff = 0, kAppWifi = 1, kAppBluetooth = 2 };
     int app_connection() const;
     void set_app_connection(int mode);
+
+    // The radio the service uses: the cap, or a Meshtastic radio over
+    // Bluetooth. What the service last said about it.
+    struct ExtRadio {
+        std::string address;
+        std::string name;
+        int rssi     = 0;
+        bool heard   = false;  // it was seen in this search, so rssi means something
+        bool paired  = false;
+    };
+    int radio_source     = -1;     // -1 unknown, 0 the cap, 1 Bluetooth
+    int ext_can          = -1;     // this build can use a radio over Bluetooth: -1 unknown, 0, 1
+    std::string ext_addr;          // the radio that was picked
+    std::string ext_name;
+    // off, searching, connecting, pairing, code (it waits for its code to be
+    // typed here) or ready; empty until the service says.
+    std::string ext_state;
+    std::string ext_why;           // why there is no link, when there is none
+    bool ext_scanning    = false;  // the service is looking for radios
+    std::vector<ExtRadio> ext_devs;
+    bool external_radio() const { return radio_source == 1; }
+    void set_radio_source(bool bluetooth);
+    void scan_radios(bool on);
+    void pick_radio(const std::string& address, const std::string& name);
+    void give_radio_code(const std::string& digits);  // empty calls the pairing off
+    void forget_radio();
 
     void toast(const std::string& text);
 
@@ -246,6 +275,8 @@ private:
     void load_history();
     void load_read_state();
     void save_read_state();
+    std::string read_state_path() const;
+    void radio_changed();
     void set_state(LinkState s);
     uint32_t next_id();
     bool info_complete(uint32_t num, bool need_key) const;
@@ -268,7 +299,11 @@ private:
     uint32_t nonce_           = 0;
     uint32_t id_seq_          = 0;
     bool history_loaded_      = false;
+    std::string radio_tag_;  // whose messages are held: see radio_tag()
     std::string radio_note_;
+    // Requests made with no link to the service, sent when it is next up.
+    std::deque<std::string> pending_control_;
+    std::deque<std::string> sent_control_;  // sent, and not yet answered by the service
     uint64_t cap_checked_ms_  = 0;
     bool has_active_          = false;
     ChatKey active_;

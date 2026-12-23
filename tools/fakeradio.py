@@ -59,6 +59,8 @@ class Radio:
         self.conn = None
         self.owner_long = "MeshZero Dev"
         self.owner_short = "MZ01"
+        if getattr(args, "owner", None):
+            self.owner_short, _, self.owner_long = args.owner.partition(",")
         self.packet_id = random.randrange(1, 1 << 30)
         self.nodeinfo_ignored = 0
         self.muted = set()
@@ -427,7 +429,11 @@ if __name__ == "__main__":
     parser.add_argument("--chatter-delay", type=float, default=2.0)
     parser.add_argument("--chatter-gap", type=float, default=0.7)
     parser.add_argument("--home", metavar="LAT,LON", help="where the mesh is, instead of Amsterdam")
+    parser.add_argument("--node", metavar="HEX", help="the radio's node number, for a second radio next to the first")
+    parser.add_argument("--owner", metavar="SHORT,LONG", help="what the radio's owner is called")
     options = parser.parse_args()
+    if options.node:
+        MY_NUM = int(options.node, 16)
     if options.home:
         HOME = tuple(float(v) for v in options.home.split(","))
     Radio(options).serve()

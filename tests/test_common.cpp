@@ -297,6 +297,13 @@ static void test_history()
     CHECK(history_remove([](const StoredMsg&) { return true; }, path));
     CHECK(history_load(path).empty());
     CHECK(history_remove([](const StoredMsg&) { return true; }, path + ".missing"));
+
+    // A log for each radio: the cap keeps the one there has always been.
+    CHECK(radio_tag(false, "C0:FF:EE:00:00:01").empty());
+    CHECK(radio_tag(true, "c0:ff:ee:00:00:01") == "C0FFEE000001");
+    CHECK(radio_tag(true, "") == "none");
+    CHECK(history_path() == history_dir() + "/messages.log");
+    CHECK(history_path("C0FFEE000001") == history_dir() + "/messages-C0FFEE000001.log");
     unlink(path.c_str());
     rmdir(dir);
 }

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+No cap? No problem. MeshZero can now use a Meshtastic radio with Bluetooth of its own instead of the Cap LoRa-1262, and it reads and writes Korean. Thanks to everyone who asked for these in #15 and #17.
+
+**Added**
+- **Radio over Bluetooth (#15, early access):** Setup > Radio chooses between the LoRa cap and a Meshtastic radio with Bluetooth, such as a Heltec or a T-Beam. Find radios lists the ones nearby; pick one and type the code it shows, if it asks for one. It connects again by itself when it comes back into reach, and gives up after a few tries if the radio lets nothing through (as after a reset), saying what to do. While it is in use the cap is free for other apps.
+- **Each radio keeps its own messages:** the cap and each radio on Bluetooth have their own chats and unread counts, so switching never mixes them. Delete all messages deletes only those of the radio in use.
+- **Korean (#17):** messages, channel names and node names in Hangul are shown instead of question marks. Setup > Keyboard > English + Korean adds two-set Korean typing; Ctrl+Space, or a Korean keyboard's Hangul key, switches while writing.
+- **GPS notice:** turning the GPS on says that a first fix can take a few minutes, and to keep MeshZero open unless it runs in the background.
+
+**Changed**
+- **Phone pairing over Bluetooth is on request:** choose "Pair a new phone" in Setup > App connection to let a phone pair for two minutes. Until a phone is paired the device is not advertised at all. Pairing "Without a code" now pairs too; the phone only asks you to agree.
+- **Radio is the first row of Setup**, and Setup works with no radio connected, showing only what belongs to the app.
+- **Fonts are mapped instead of loaded whole**, so the new Korean font only takes memory where it is drawn.
+
+**Fixed**
+- **Highlight jumping rows:** in Setup and on the radio pages, rows that came and went as the radio connected moved the highlight onto another row. It stays on the row it was on.
+- **Phone apps saw the wrong Bluetooth setting:** they are told MeshZero's, and changing the pairing mode from a phone changes it here.
+
 ## 0.3.0
 Since we've been relatively low on bugs, I was able to focus on bringing robust map support, an early access for Bluetooth connection support, Alert sounds, Sensor Telemetry and enhancements to the node list. We're close to full feature parity friends, so keep reporting issues and suggesting features. 
 

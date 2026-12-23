@@ -64,6 +64,17 @@ LVGL bundles the Montserrat font (SIL Open Font License 1.1) and a subset of
 Font Awesome Free icons (SIL Open Font License 1.1), which MeshZero uses for
 its text and symbols.
 
+## libhangul
+
+Hangul composition for typing Korean, downloaded at build time and compiled
+into MeshZero as a static library (two of its source files, unchanged).
+
+- License: GNU Lesser General Public License 2.1 or later
+- Source: https://github.com/libhangul/libhangul (version 0.1.0)
+
+The complete source is at that address; the license text is in its `COPYING`
+file.
+
 ## Fonts
 
 `Montserrat-Medium.ttf` (SIL Open Font License 1.1) and `DejaVuSans.ttf`
@@ -72,7 +83,12 @@ to render characters outside ASCII. `NotoEmoji-Medium.ttf` (SIL Open Font
 License 1.1, Copyright 2013 Google LLC) is installed next to them for emoji.
 It is a fixed-weight copy (weight 500) made from the variable Noto Emoji font
 at https://github.com/google/fonts/tree/main/ofl/notoemoji with fontTools, and
-is kept in `assets/fonts` together with its license. The license texts are
+is kept in `assets/fonts` together with its license. `NotoSansKR-Hangul.ttf`
+(SIL Open Font License 1.1, Copyright 2014-2021 Adobe) is installed there too
+for Korean. It is a fixed-weight copy (weight 500) of the variable Noto Sans
+KR font at https://github.com/google/fonts/tree/main/ofl/notosanskr, cut down
+to the Hangul syllables and compatibility jamo by `tools/gen_hangul_font.py`,
+and is kept in `assets/fonts` together with its license. The license texts are
 installed in `/usr/share/doc/meshzero/font-licenses`.
 
 ## Map tiles

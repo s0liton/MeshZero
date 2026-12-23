@@ -294,7 +294,9 @@ void App::update_chrome()
             }
             break;
         case LinkState::Syncing:
-            status = "sync...";
+            // With a radio over Bluetooth the app is connected to the service
+            // while the radio is still being reached.
+            status = mesh.radio_note().rfind("ext-", 0) == 0 ? mesh.offline_text() : "sync...";
             color  = ui::c_warn();
             break;
         default:
@@ -414,7 +416,7 @@ void App::tick()
         }
         // A radio without a region may not transmit, and one on a region MeshZero
         // does not offer may transmit where it should not: ask once, right away.
-        if (mesh.ready() && mesh.config.has_lora && !region_supported(mesh.config.lora.region) && !region_prompted_) {
+        if (mesh.ready() && mesh.config.has_lora && !region_supported(mesh.config.lora.region, mesh.external_radio()) && !region_prompted_) {
             region_prompted_ = true;
             push(make_region_picker(*this, true));
         } else if (mesh.ready() && mesh.ask_background && !background_prompted_ && stack_.size() == 1) {
@@ -437,6 +439,10 @@ void App::tick()
             pairing_shown_ = mesh.bluetooth_key;
             if (!pairing_shown_.empty()) push(make_bluetooth_pairing(*this));
         }
+        // The radio waits for its code: ask for it, whatever page is open.
+        const bool wants_code = mesh.ext_state == "code";
+        if (wants_code && !radio_code_shown_) push(make_radio_code(*this));
+        radio_code_shown_ = wants_code;
         if (Screen* s = top()) s->refresh();
         update_chrome();
     }

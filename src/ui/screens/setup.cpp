@@ -163,13 +163,14 @@ std::vector<Opt> with_current(std::vector<Opt> opts, int64_t current, const std:
 }
 
 // The supported regions, and `current` when the radio is set to one that is
-// not, so that it shows by name.
-std::vector<Opt> region_opts(int current)
+// not, so that it shows by name. A radio over Bluetooth has firmware of its own,
+// which knows every region there is.
+std::vector<Opt> region_opts(int current, bool external)
 {
     std::vector<Opt> opts;
     opts.push_back({meshtastic_Config_LoRaConfig_RegionCode_UNSET, "UNSET"});
     for (const auto& r : kRegions) {
-        if (r.supported || r.value == current) opts.push_back({r.value, std::string(r.name) + "  " + r.band});
+        if (r.supported || external || r.value == current) opts.push_back({r.value, std::string(r.name) + "  " + r.band});
     }
     return opts;
 }
@@ -275,12 +276,19 @@ void fit_slot(meshtastic_Config_LoRaConfig& l)
 // What the radio transmits with at most, in dBm, for an operator who is or
 // isn't licensed: the region's limit, which licensed operators may go past,
 // and never more than the SX1262's 22 dBm (SX126X_MAX_POWER, which MeshZero's
-// radio.yaml leaves at its default). It can go down to -9 dBm.
+// radio.yaml leaves at its default). It can go down to -9 dBm. A radio over
+// Bluetooth is not ours: it may have a chip that goes up to 30 dBm.
 constexpr int kRadioMinDbm = -9;
 constexpr int kRadioMaxDbm = 22;
-int power_cap(int region, bool licensed)
+constexpr int kExtRadioMaxDbm = 30;
+int radio_max_dbm(bool external)
 {
-    return licensed ? kRadioMaxDbm : std::min(kRadioMaxDbm, radio_region(region).power);
+    return external ? kExtRadioMaxDbm : kRadioMaxDbm;
+}
+int power_cap(int region, bool licensed, bool external)
+{
+    const int top = radio_max_dbm(external);
+    return licensed ? top : std::min(top, radio_region(region).power);
 }
 
 // The bandwidths the SX1262 takes (RadioLib's SX126x::setBandwidth()), as
@@ -602,6 +610,7 @@ std::unique_ptr<Screen> page_lora(App& app)
     auto before = std::make_shared<meshtastic_Config_LoRaConfig>(app.mesh.config.lora);
     const meshtastic_NodeInfo* self = app.mesh.me();
     const bool licensed             = self && self->has_user && self->user.is_licensed;
+    const bool external             = app.mesh.external_radio();
     std::vector<Field> f;
     f.push_back(f_enum(
         "Region", [cfg]() { return static_cast<int64_t>(cfg->region); },
@@ -627,7 +636,7 @@ std::unique_ptr<Screen> page_lora(App& app)
                 app.toast(changed + " for " + region_name(region));
             }
         },
-        region_opts(cfg->region), "Required to transmit"));
+        region_opts(cfg->region, external), "Required to transmit"));
     f.back().about = kRegionAbout;
     // One row says what the radio runs on: a preset, or values of its own.
     f.push_back(f_enum(
@@ -653,23 +662,24 @@ std::unique_ptr<Screen> page_lora(App& app)
                      "traffic to the mesh. 3 suits most meshes; 0 reaches only nodes in direct range.";
     f.push_back(MZ_BOOL("Transmit enabled", tx_enabled, ""));
     f.back().about = "When off, the radio only listens: it doesn't send your messages or relay other nodes'.";
-    f.push_back(MZ_INT("Transmit power", tx_power, kRadioMinDbm, kRadioMaxDbm, "dBm", ""));
-    f.back().bounds = [cfg, licensed](int64_t&, int64_t& hi) { hi = power_cap(cfg->region, licensed); };
+    f.push_back(MZ_INT("Transmit power", tx_power, kRadioMinDbm, radio_max_dbm(external), "dBm", ""));
+    f.back().bounds = [cfg, licensed, external](int64_t&, int64_t& hi) { hi = power_cap(cfg->region, licensed, external); };
     // The radio saves what it makes of 0 when it starts, the region's limit,
     // which reads back as that or more.
-    f.back().value_text = [cfg, licensed](int64_t v) {
-        const int region_max = power_cap(cfg->region, false);
-        const int cap        = power_cap(cfg->region, licensed);
+    f.back().value_text = [cfg, licensed, external](int64_t v) {
+        const int region_max = power_cap(cfg->region, false, external);
+        const int cap        = power_cap(cfg->region, licensed, external);
         if (v == 0 && region_max < cap) return "region max (" + std::to_string(region_max) + " dBm)";
         if (v == 0 || v >= cap) return "max (" + std::to_string(cap) + " dBm)";
         return std::string();
     };
-    f.back().help_text = [cfg]() {
-        return "0 = region maximum (" + std::to_string(power_cap(cfg->region, false)) + " dBm)";
+    f.back().help_text = [cfg, external]() {
+        return "0 = region maximum (" + std::to_string(power_cap(cfg->region, false, external)) + " dBm)";
     };
-    f.back().about = "How strongly the radio transmits, from -9 dBm up to the region's limit, and at most 22 dBm, "
-                     "this radio's maximum. 0 uses the most allowed. Licensed operators may go past the region's "
-                     "limit.";
+    f.back().about = std::string("How strongly the radio transmits, from -9 dBm up to the region's limit, and at most ") +
+                     (external ? "30 dBm; a radio whose chip cannot do that much uses what it can"
+                               : "22 dBm, this radio's maximum") +
+                     ". 0 uses the most allowed. Licensed operators may go past the region's limit.";
     f.push_back(MZ_INT("Frequency slot", channel_num, 0, 0, "", ""));
     f.back().bounds    = [cfg](int64_t&, int64_t& hi) { hi = slot_count(cfg->region, lora_bw_khz(*cfg)); };
     f.back().help_text = [cfg]() {
@@ -859,6 +869,15 @@ std::unique_ptr<Screen> page_device(App& app)
         kRestartNote);
 }
 
+// What to expect after the GPS is switched on. The radio starts searching as
+// soon as it starts, and saving restarts it; how long a fix takes is up to the
+// receiver and the sky.
+std::string gps_fix_note(const Mesh& mesh)
+{
+    if (mesh.background == 1) return "Acquiring a GPS fix in the background. It needs a view of the sky.";
+    return "Acquiring a GPS fix. Keep MeshZero open, with a view of the sky.";
+}
+
 std::unique_ptr<Screen> page_position(App& app)
 {
     auto cfg = std::make_shared<meshtastic_Config_PositionConfig>(app.mesh.config.position);
@@ -905,13 +924,11 @@ std::unique_ptr<Screen> page_position(App& app)
         f.back(), on_public, []() -> int64_t { return 300; }, []() { return std::string("5 min"); });
     f.back().about = "The least time between two smart broadcasts. On a public channel the firmware won't go below "
                      "5 minutes.";
-    // The radio firmware takes its first fix one interval after it starts,
-    // which, with running in the background off, is when MeshZero opens.
     f.push_back(MZ_INT("GPS update interval", gps_update_interval, 0, kMaxInterval, "s", ""));
     f.back().value_text = [](int64_t v) { return std::string(v >= kMaxInterval ? "at boot only" : ""); };
     f.back().help_text  = [m]() {
         return std::string("0 = default (") + (router_role(m->config.device.role) ? "24 h" : "2 min") +
-               "). First fix after opening waits this long";
+               ")";
     };
     f.back().about = "How often the GPS takes a new fix. Shorter keeps your position fresher but uses more power.";
     f.push_back(f_header("Fixed position"));
@@ -947,9 +964,15 @@ std::unique_ptr<Screen> page_position(App& app)
         ""));
     f.back().about = "Removes the fixed position and turns Use fixed position off, right away. Your position then "
                      "comes from the GPS, if it's on.";
+    auto gps_turned_on = std::make_shared<bool>(false);
     return make_editor(
         app, "Position & GPS", std::move(f),
-        [&app, cfg, primary, primary_changed]() {
+        [&app, cfg, primary, primary_changed, gps_turned_on]() {
+            const auto& old = app.mesh.config.position;
+            const auto on   = [](const meshtastic_Config_PositionConfig& p) {
+                return p.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED && !p.fixed_position;
+            };
+            *gps_turned_on             = on(*cfg) && !on(old);
             meshtastic_Config c        = meshtastic_Config_init_zero;
             c.which_payload_variant    = meshtastic_Config_position_tag;
             c.payload_variant.position = *cfg;
@@ -963,7 +986,10 @@ std::unique_ptr<Screen> page_position(App& app)
             }
             app.mesh.commit_edit();
         },
-        kRestartNote);
+        kRestartNote,
+        [&app, gps_turned_on]() {
+            if (*gps_turned_on) app.push(make_confirm(app, "GPS on", gps_fix_note(app.mesh), {"OK"}, nullptr));
+        });
 }
 
 std::unique_ptr<Screen> page_power(App& app)
@@ -1718,7 +1744,7 @@ public:
         std::vector<ui::ListItem> items;
         int current = 0;
         for (const RegionInfo& r : kRegions) {
-            if (!r.supported) continue;
+            if (!r.supported && !mesh.external_radio()) continue;
             ui::ListItem it;
             it.prefix           = r.name;
             it.has_prefix_color = true;
@@ -1855,55 +1881,68 @@ public:
             };
         };
 
+        // Until the radio has answered once, the pages of its settings have
+        // nothing to show. What belongs to the service is all there is to set.
+        // First of all, which radio: the rest of this page is about that one.
+        const bool have = mesh.ever_ready();
         header("Radio");
-        entry("Region", region_name(mesh.config.lora.region), kRegionAbout,
-              [a]() { a->push(make_region_picker(*a, false)); });
-        entry("LoRa radio", mesh.preset_name() + (mesh.config.lora.override_frequency != 0 ? ", fixed freq" : ""),
-              "The radio's settings: modem preset, hop limit, power, frequency and more. The preset and frequency "
-              "must match the mesh you want to join.",
-              open(page_lora));
-        int enabled = 0;
-        for (int i = 0; i < kMaxChannels; ++i) enabled += mesh.channel_enabled(i) ? 1 : 0;
-        entry("Channels", std::to_string(enabled) + " of 8",
-              "Your eight channel slots, each with a name and key of its own. The first is the primary channel; the "
-              "others share its frequency.",
-              [a]() { a->push(make_channels(*a)); });
-        entry("Share channels (QR code)", "",
-              "Shows a QR code with all your channels and LoRa settings, so another node can copy your setup by "
-              "scanning it.",
-              when_ready([a]() { a->push(make_qr(*a, "Share channels", channel_url(a->mesh, -1))); }));
-        entry("Add channels from URL", "",
-              "Type in a meshtastic.org/e/# link to add its channels, or to switch to the setup it carries. You're "
-              "asked before anything changes.",
-              when_ready([a]() { add_from_link(a); }));
-        // Only on models that have a camera.
-        if (Camera::available()) {
-            entry("Scan channel QR code", "",
-                  "Scans a channel QR code with the camera to add its channels, or to switch to its setup. You're "
+        entry("Radio", mesh.external_radio() ? (mesh.ext_name.empty() ? "Bluetooth" : mesh.ext_name) : "LoRa cap",
+              "Which radio MeshZero uses: the LoRa cap, or a Meshtastic radio with Bluetooth, such as a Heltec or a "
+              "T-Beam, used instead of the cap. The cap is then left alone for other apps. Each radio keeps its own "
+              "settings, nodes and messages.",
+              [a]() { a->push(make_ext_radio(*a)); });
+        if (have) {
+            entry("Region", region_name(mesh.config.lora.region), kRegionAbout,
+                  [a]() { a->push(make_region_picker(*a, false)); });
+            entry("LoRa radio", mesh.preset_name() + (mesh.config.lora.override_frequency != 0 ? ", fixed freq" : ""),
+                  "The radio's settings: modem preset, hop limit, power, frequency and more. The preset and frequency "
+                  "must match the mesh you want to join.",
+                  open(page_lora));
+            int enabled = 0;
+            for (int i = 0; i < kMaxChannels; ++i) enabled += mesh.channel_enabled(i) ? 1 : 0;
+            entry("Channels", std::to_string(enabled) + " of 8",
+                  "Your eight channel slots, each with a name and key of its own. The first is the primary channel; the "
+                  "others share its frequency.",
+                  [a]() { a->push(make_channels(*a)); });
+            entry("Share channels (QR code)", "",
+                  "Shows a QR code with all your channels and LoRa settings, so another node can copy your setup by "
+                  "scanning it.",
+                  when_ready([a]() { a->push(make_qr(*a, "Share channels", channel_url(a->mesh, -1))); }));
+            entry("Add channels from URL", "",
+                  "Type in a meshtastic.org/e/# link to add its channels, or to switch to the setup it carries. You're "
                   "asked before anything changes.",
-                  when_ready([a]() { scan_channel_code(a); }));
+                  when_ready([a]() { add_from_link(a); }));
+            // Only on models that have a camera.
+            if (Camera::available()) {
+                entry("Scan channel QR code", "",
+                      "Scans a channel QR code with the camera to add its channels, or to switch to its setup. You're "
+                      "asked before anything changes.",
+                      when_ready([a]() { scan_channel_code(a); }));
+            }
+            entry("Community setups", "experimental",
+                  "Setups that local communities use instead of an official preset. Picking one shows what it holds and "
+                  "asks before anything changes.",
+                  when_ready([a]() { pick_community_setup(a); }));
         }
-        entry("Community setups", "experimental",
-              "Setups that local communities use instead of an official preset. Picking one shows what it holds and "
-              "asks before anything changes.",
-              when_ready([a]() { pick_community_setup(a); }));
-        header("This node");
-        entry("Your node", mesh.long_name(mesh.my_num),
-              "Your node's names, and whether you're a licensed operator or take direct messages.", open(page_user));
-        entry("Device", role_name(mesh.config.device.role),
-              "The node's role on the mesh, which packets it relays, how often it announces itself and its time "
-              "zone.",
-              open(page_device));
-        entry("Position & GPS",
-              mesh.config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED ? "GPS on" : "GPS off",
-              "The GPS, how precisely and how often your position is shared, and a fixed position for a node without "
-              "GPS.",
-              open(page_position));
-        entry("Power", "", "Power saving for the radio.", open(page_power));
-        entry("Network", "",
-              "Mesh over the local network, and the radio's time and log servers. Wi-Fi is set up in the system.",
-              open(page_network));
-        entry("Security", "", "This node's public key, remote admin options and debug logging.", open(page_security));
+        if (have) {
+            header("This node");
+            entry("Your node", mesh.long_name(mesh.my_num),
+                  "Your node's names, and whether you're a licensed operator or take direct messages.", open(page_user));
+            entry("Device", role_name(mesh.config.device.role),
+                  "The node's role on the mesh, which packets it relays, how often it announces itself and its time "
+                  "zone.",
+                  open(page_device));
+            entry("Position & GPS",
+                  mesh.config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED ? "GPS on" : "GPS off",
+                  "The GPS, how precisely and how often your position is shared, and a fixed position for a node without "
+                  "GPS.",
+                  open(page_position));
+            entry("Power", "", "Power saving for the radio.", open(page_power));
+            entry("Network", "",
+                  "Mesh over the local network, and the radio's time and log servers. Wi-Fi is set up in the system.",
+                  open(page_network));
+            entry("Security", "", "This node's public key, remote admin options and debug logging.", open(page_security));
+        }
         entry("Run in background", mesh.background == 1 ? "on" : "off",
               "Keeps the radio on when MeshZero is closed, to receive messages and relay for the mesh. While it's "
               "on, other LoRa apps can't use the cap.",
@@ -1922,22 +1961,24 @@ public:
               "How other apps use this radio: over Wi-Fi, for MeshMonitor, the meshtastic command or a phone app on "
               "your network, or over Bluetooth, for a phone app when there is no Wi-Fi to share. One at a time.",
               [a]() { a->push(make_app_connection(*a)); });
-        header("Modules");
-        entry("MQTT", mesh.modules.mqtt.enabled ? "on" : "off",
-              "Connects the radio to an MQTT server over the internet, to link channels with other meshes and report "
-              "to online maps.",
-              open(page_mqtt));
-        entry("Telemetry", "",
-              "Sends battery, uptime and readings from attached sensors to the mesh, and sets how often.",
-              open(page_telemetry));
-        entry("Neighbor info", mesh.modules.neighbor_info.enabled ? "on" : "off",
-              "Reports which nodes this node hears directly, for mesh mapping tools.", open(page_neighbor));
-        entry("Store & forward", mesh.modules.store_forward.enabled ? "on" : "off",
-              "Lets nodes catch up on text messages they missed: a server keeps recent ones and resends them on "
-              "request.",
-              open(page_store_forward));
-        entry("Range test", mesh.modules.range_test.enabled ? "on" : "off",
-              "Sends numbered test messages to find out how far your radio reaches.", open(page_range_test));
+        if (have) {
+            header("Modules");
+            entry("MQTT", mesh.modules.mqtt.enabled ? "on" : "off",
+                  "Connects the radio to an MQTT server over the internet, to link channels with other meshes and report "
+                  "to online maps.",
+                  open(page_mqtt));
+            entry("Telemetry", "",
+                  "Sends battery, uptime and readings from attached sensors to the mesh, and sets how often.",
+                  open(page_telemetry));
+            entry("Neighbor info", mesh.modules.neighbor_info.enabled ? "on" : "off",
+                  "Reports which nodes this node hears directly, for mesh mapping tools.", open(page_neighbor));
+            entry("Store & forward", mesh.modules.store_forward.enabled ? "on" : "off",
+                  "Lets nodes catch up on text messages they missed: a server keeps recent ones and resends them on "
+                  "request.",
+                  open(page_store_forward));
+            entry("Range test", mesh.modules.range_test.enabled ? "on" : "off",
+                  "Sends numbered test messages to find out how far your radio reaches.", open(page_range_test));
+        }
         header("Notifications");
         entry("Sounds", ui::sounds_name(ui::sounds()),
               "Which new messages make a sound while MeshZero is open. A message sent with an alert bell rings "
@@ -1961,6 +2002,16 @@ public:
                   a->push(make_picker(*a, "Units", {"Metric", "Imperial"}, ui::imperial() ? 1 : 0,
                                       [](int i) { ui::set_imperial(i == 1); }));
               });
+        entry("Keyboard", ui::korean_keyboard() ? "English + Korean" : "English",
+              "English + Korean lets you type Korean: press Ctrl+Space to switch between English and Korean while "
+              "writing. A Korean keyboard's Hangul key works too. Korean is typed on the English letter keys in the "
+              "usual two-set layout, and is shown in a small label at the end of the text box. English keeps the "
+              "keyboard as it is.",
+              [a]() {
+                  a->push(make_picker(*a, "Keyboard", {"English", "English + Korean"},
+                                      ui::korean_keyboard() ? 1 : 0,
+                                      [](int i) { ui::set_korean_keyboard(i == 1); }));
+              });
         if (compass::available()) {
             entry("Compass", compass::calibrated() ? "calibrated" : "not calibrated",
                   "The radar on the Map page can turn with the device, so that what is ahead of you is at the top: "
@@ -1969,53 +2020,55 @@ public:
                   [a]() { a->push(make_compass_calibration(*a)); });
         }
         header("Maintenance");
-        // Plain actions like this one need no explanation; ? does nothing on them.
-        entry("Restart radio", "", "",
-              [a, m]() {
-                  a->push(make_confirm(*a, "Restart radio", "Restart the radio?",
-                                       {"Cancel", "Restart"}, [a, m](int c) {
-                                           if (c == 1) {
-                                               m->reboot();
-                                               a->toast("Radio restarting");
-                                           }
-                                       }));
-              });
-        entry("Delete all messages", "", "",
-              [a, m]() {
-                  a->push(make_confirm(*a, "Delete all messages",
-                                       "Delete the messages of every channel and direct chat? This can't be undone.",
-                                       {"Cancel", "Delete"}, [a, m](int c) {
-                                           if (c != 1) return;
-                                           m->delete_all_history();
-                                           a->toast("All messages deleted");
-                                       }));
-              });
-        // The radio keeps favorites when MeshZero asks it to clear its nodes.
-        entry("Reset node list", "",
-              "Clears the nodes the radio knows, except favorites, and restarts it. Nodes come back as they're heard "
-              "again.",
-              [a, m]() {
-                  a->push(make_confirm(*a, "Reset node list", "Clear the node list?",
-                                       {"Cancel", "Clear"}, [a, m](int c) {
-                                           if (c == 1) {
-                                               m->nodedb_reset();
-                                               a->toast("Node list cleared");
-                                           }
-                                       }));
-              });
-        entry("Factory reset", "",
-              "Erases the radio's settings, channels and node list. Reset settings keeps this node's keys; Reset "
-              "everything erases them too.",
-              [a, m]() {
-                  a->push(make_confirm(*a, "Factory reset",
-                                       "Erase settings and channels? Everything also erases this node's keys.",
-                                       {"Cancel", "Reset settings", "Reset everything"}, [a, m](int c) {
-                                           if (c >= 1) {
-                                               m->factory_reset(c == 2);
-                                               a->toast("Factory reset. Radio restarting.");
-                                           }
-                                       }));
-              });
+        if (have) {
+            // Plain actions like this one need no explanation; ? does nothing on them.
+            entry("Restart radio", "", "",
+                  [a, m]() {
+                      a->push(make_confirm(*a, "Restart radio", "Restart the radio?",
+                                           {"Cancel", "Restart"}, [a, m](int c) {
+                                               if (c == 1) {
+                                                   m->reboot();
+                                                   a->toast("Radio restarting");
+                                               }
+                                           }));
+                  });
+            entry("Delete all messages", "", "",
+                  [a, m]() {
+                      a->push(make_confirm(*a, "Delete all messages",
+                                           "Delete the messages of every channel and direct chat? This can't be undone.",
+                                           {"Cancel", "Delete"}, [a, m](int c) {
+                                               if (c != 1) return;
+                                               m->delete_all_history();
+                                               a->toast("All messages deleted");
+                                           }));
+                  });
+            // The radio keeps favorites when MeshZero asks it to clear its nodes.
+            entry("Reset node list", "",
+                  "Clears the nodes the radio knows, except favorites, and restarts it. Nodes come back as they're heard "
+                  "again.",
+                  [a, m]() {
+                      a->push(make_confirm(*a, "Reset node list", "Clear the node list?",
+                                           {"Cancel", "Clear"}, [a, m](int c) {
+                                               if (c == 1) {
+                                                   m->nodedb_reset();
+                                                   a->toast("Node list cleared");
+                                               }
+                                           }));
+                  });
+            entry("Factory reset", "",
+                  "Erases the radio's settings, channels and node list. Reset settings keeps this node's keys; Reset "
+                  "everything erases them too.",
+                  [a, m]() {
+                      a->push(make_confirm(*a, "Factory reset",
+                                           "Erase settings and channels? Everything also erases this node's keys.",
+                                           {"Cancel", "Reset settings", "Reset everything"}, [a, m](int c) {
+                                               if (c >= 1) {
+                                                   m->factory_reset(c == 2);
+                                                   a->toast("Factory reset. Radio restarting.");
+                                               }
+                                           }));
+                  });
+        }
         const std::string newer = update::available();
         entry("Updates",
               !newer.empty() ? newer + " available" : !update::enabled() ? "off" : update::checked() ? "up to date" : "",
@@ -2104,8 +2157,9 @@ std::unique_ptr<Screen> make_region_picker(App& app, bool first_run)
     return std::make_unique<RegionScreen>(app, first_run);
 }
 
-bool region_supported(int region)
+bool region_supported(int region, bool external)
 {
+    if (external) return true;
     for (const auto& r : kRegions) {
         if (r.value == region) return r.supported;
     }

@@ -2,7 +2,8 @@
 
 ![Social Preview of App](assets/social-preview.png)
 
-A Meshtastic client for the M5Stack CardputerZero with the Cap LoRa-1262.
+A Meshtastic client for the M5Stack CardputerZero, with the Cap LoRa-1262 or a
+Meshtastic radio over Bluetooth.
 
 The Cardputer Zero needed a fully featured meshtastic client, but the only
 available app was their built in LoRa app, which is a basic implementation.
@@ -45,13 +46,18 @@ other mesh networking technologies.
   or the phone apps over Wi-Fi, or Bluetooth for the phone apps (early
   access) when there is no Wi-Fi. Setup > App connection picks one.
 - Supports the new and old model Cap Lora 1262 modules.
+- Or no cap at all: use a Meshtastic radio with Bluetooth of its own, such as a
+  Heltec or a T-Beam (early access). Each radio keeps its own messages.
+- Korean: messages and names in Hangul are shown, and Setup > Keyboard adds
+  two-set Korean typing (Ctrl+Space switches).
 - Community Configs allow meshtastic groups/regions around the world to submit their
   preferred radio and channel configurations for easy setup.
 
 ## You need
 
 - CardputerZero on the official 64-bit Debian 13 image.
-- Cap LoRa-1262 with an appropriate antenna for your region.
+- Cap LoRa-1262 with an appropriate antenna for your region, or a Meshtastic
+  radio with Bluetooth (early access).
 
 
 > [!IMPORTANT]
@@ -103,6 +109,7 @@ will reach out to add their settings as this app becomes more popular (hopefully
 | Up, in a chat | Pick a message. Up and Down move between messages, Enter offers what to do with it: react, reply, details, send again |
 | Tab, in a chat | Emoji to put into the message being written |
 | Ctrl+G, in a chat | Send the message with an alert bell |
+| Ctrl+Space, while writing | Switch between English and Korean, when Setup > Keyboard has Korean. A Korean keyboard's Hangul key works too |
 | M, on a chat in Chats | Mute or unmute it |
 | S, V and /, in Nodes | Sort, filter, and search by name or ID |
 | Esc | Back. On a changed settings page it asks whether to save. On the main pages, hold it for 2 seconds to leave the app |
@@ -134,21 +141,41 @@ For MeshMonitor, set `MESHTASTIC_NODE_IP` to that address.
 The API has no authentication, same as any Meshtastic node with networking
 turned on, so while it is on anyone on your network can use the radio.
 
-## Bluetooth (early access)
+## A radio over Bluetooth (early access)
 
-Set Setup > App connection to Bluetooth and pick the device in the Meshtastic
-phone app (not in the phone's own Bluetooth settings). Wi-Fi and Bluetooth are
-not on at the same time: choosing one turns the other off. The device shows up
-as your short name and four digits, like `MZ01_1a2b`. The first time,
-a six-digit code appears on the Cardputer to type on the phone, so keep
-MeshZero open for that. After pairing, the phone connects by itself, and a
-Bluetooth icon shows in the top bar while it is connected.
+Instead of the LoRa cap, MeshZero can use a Meshtastic radio that has Bluetooth
+of its own, such as a Heltec or a T-Beam, the way a phone app does. In Setup >
+Radio choose Find radios, pick yours, and type the code the radio shows if it
+asks for one. It connects again by itself when it comes back into reach.
+
+While it is in use the cap is left free for other apps, and phones cannot
+connect over Bluetooth (Wi-Fi still works). The cap and each radio keep their
+own messages. To go back, set Setup > Radio to LoRa cap; the Bluetooth radio is
+remembered for next time. If a radio was reset, choose Forget this radio and
+pick it again.
+
+This has been tested against a simulated radio only so far: please report how
+it goes with yours.
+
+## Phones over Bluetooth (early access)
+
+Set Setup > App connection to Bluetooth, then choose "Pair a new phone" on that
+page. For the next two minutes the device shows up in the Meshtastic phone app
+(not in the phone's own Bluetooth settings) as your short name and four digits,
+like `MZ01_1a2b`. Pick it there. A six-digit code appears on the Cardputer to
+type on the phone, so keep MeshZero open for that.
+
+After pairing, the phone connects by itself, and a Bluetooth icon shows in the
+top bar while it is connected. No other phone can pair until you choose "Pair a
+new phone" again, and until a phone is paired the device is not advertised at
+all. Wi-Fi and Bluetooth are not on at the same time: choosing one turns the
+other off.
+
+Pairing can be set to "Without a code". The phone then only asks you to agree,
+so anyone nearby could pair during those two minutes.
 
 To unpair, use "Forget the paired phone" on the same page, and forget the
 device in the phone's Bluetooth settings too.
-
-Pairing can be set to "No PIN". Then any phone nearby can connect and change
-the radio's settings, so use it with care.
 
 ## Building
 

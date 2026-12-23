@@ -64,11 +64,30 @@ public:
             lv_obj_add_flag(list_->obj(), LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(empty_, LV_OBJ_FLAG_HIDDEN);
             const std::string note = mesh.radio_note();
-            ui::set_text(empty_, mesh.state() == LinkState::Syncing || note == "starting" || note == "stopped"
-                                     ? "Starting radio..."
-                                     : mesh.cap_missing()
-                                           ? "No LoRa cap\n\nPower off, attach the cap, power on."
-                                           : "Radio offline\n\nCheck that the LoRa cap is attached.");
+            // A radio over Bluetooth is a way out for someone with no cap.
+            const std::string other = mesh.ext_can != 0 ? "\n\nOr use a radio over Bluetooth: Setup > Radio." : "";
+            const std::string radio = mesh.ext_name.empty() ? "the radio" : ui::clean(mesh.ext_name, true);
+            std::string text;
+            if (note == "ext-none") {
+                text = "No radio picked\n\nSetup > Radio picks one.";
+            } else if (note == "ext-nobt") {
+                text = "No Bluetooth\n\nCheck that Bluetooth is on and the adapter is there.";
+            } else if (note == "ext-search") {
+                text = "Looking for " + radio + "...";
+            } else if (note == "ext-connect") {
+                text = "Connecting to " + radio + "...";
+            } else if (note == "ext-pair" || note == "ext-code") {
+                text = "Pairing with " + radio + "...";
+            } else if (note == "ext-stopped") {
+                text = "Not connected to " + radio + "\n\nSetup > Radio says why, and tries again.";
+            } else if (mesh.state() == LinkState::Syncing || note == "starting" || note == "stopped") {
+                text = "Starting radio...";
+            } else if (mesh.cap_missing()) {
+                text = "No LoRa cap\n\nPower off, attach the cap, power on." + other;
+            } else {
+                text = "Radio offline\n\nCheck that the LoRa cap is attached." + other;
+            }
+            ui::set_text(empty_, text);
             return;
         }
         lv_obj_add_flag(empty_, LV_OBJ_FLAG_HIDDEN);

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "lvgl.h"
+#include "ui/hangul.h"
 #include "ui/keys.h"
 
 namespace mz::ui {
@@ -45,6 +46,15 @@ enum class Sounds { Off, Direct, All };
 Sounds sounds();
 void set_sounds(Sounds mode);
 const char* sounds_name(Sounds mode);
+
+// Whether Korean can be typed, by switching with Ctrl+Space. Saved for the
+// next start; off, the keyboard is as it always was.
+bool korean_keyboard();
+void set_korean_keyboard(bool on);
+// Whether the keys type Hangul right now. Not saved: every start begins in
+// English. Switching does nothing while Korean typing is off.
+bool hangul_mode();
+void toggle_hangul_mode();
 
 const lv_font_t* font();
 const lv_font_t* font_small();
@@ -130,8 +140,21 @@ public:
     lv_obj_t* obj() const { return ta_; }
 
 private:
+    // Typing Korean: the syllable being composed is ordinary text right before
+    // the cursor, shown highlighted, and is replaced as it grows.
+    bool compose(const Key& key);
+    void apply(const HangulComposer::Result& r);
+    void end_composition();
+    void show_preedit();
+    void refresh_tag();
+
     lv_obj_t* ta_     = nullptr;
+    lv_obj_t* tag_    = nullptr;  // shows whether keys type English or Korean
     size_t max_bytes_ = 200;
+    bool has_accept_  = false;    // a field that accepts only some characters is never Korean
+    HangulComposer composer_;
+    size_t preedit_chars_ = 0;
+    size_t preedit_bytes_ = 0;
 };
 
 }  // namespace mz::ui

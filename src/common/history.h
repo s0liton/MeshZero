@@ -40,7 +40,11 @@ struct StoredMsg {
 };
 
 std::string history_dir();
-std::string history_path();
+// Every radio has a log of its own, told apart by a tag: none for the LoRa
+// cap, which keeps the log there has always been, and the address for a radio
+// on Bluetooth. Whatever else is kept by radio carries the same tag.
+std::string radio_tag(bool bluetooth, const std::string& address);
+std::string history_path(const std::string& tag = "");
 
 class HistoryWriter {
 public:

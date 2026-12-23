@@ -117,6 +117,12 @@ std::string Mesh::offline_text()
     const std::string note = radio_note();
     if (note == "nocap") return "no LoRa cap";
     if (note == "starting" || note == "stopped") return "starting radio";
+    if (note == "ext-none") return "no radio picked";
+    if (note == "ext-nobt") return "no Bluetooth";
+    if (note == "ext-search") return "finding radio";
+    if (note == "ext-connect") return "connecting";
+    if (note == "ext-pair" || note == "ext-code") return "pairing";
+    if (note == "ext-stopped") return "not connected";
     return "radio offline";
 }
 
@@ -166,6 +172,10 @@ void Mesh::disconnect(const char* why)
     (void)why;
     if (fd_ >= 0) close(fd_);
     fd_              = -1;
+    // The service may have dropped us before it read these: say them again.
+    pending_control_.insert(pending_control_.begin(), sent_control_.begin(), sent_control_.end());
+    sent_control_.clear();
+    while (pending_control_.size() > 8) pending_control_.pop_front();
     next_connect_ms_ = now_ms() + kReconnectMs;
     set_state(LinkState::Disconnected);
 }
@@ -176,8 +186,22 @@ void Mesh::send_to_radio(const meshtastic_ToRadio& msg)
     out_ += frame_wrap(pb_encode_msg(meshtastic_ToRadio_fields, msg));
 }
 
+// Picking the radio has to work with no radio, when the service drops its
+// clients now and then: those requests wait for the link, and saying one
+// twice does no harm. Nothing else is kept, least of all deleting messages.
+static bool control_waits(const std::string& request)
+{
+    return request.rfind("src=", 0) == 0 || request.rfind("ext", 0) == 0;
+}
+
 void Mesh::send_control(const std::string& request)
 {
+    if (fd_ < 0 || state_ == LinkState::Connecting || state_ == LinkState::Disconnected) {
+        if (!control_waits(request)) return;
+        pending_control_.push_back(request);
+        while (pending_control_.size() > 8) pending_control_.pop_front();
+        return;
+    }
     meshtastic_ToRadio msg    = meshtastic_ToRadio_init_zero;
     msg.which_payload_variant = meshtastic_ToRadio_packet_tag;
     meshtastic_MeshPacket& p  = msg.packet;
@@ -188,6 +212,11 @@ void Mesh::send_control(const std::string& request)
     memcpy(p.decoded.payload.bytes, text.data(), text.size());
     p.decoded.payload.size = static_cast<pb_size_t>(text.size());
     send_to_radio(msg);
+    // The service answers these with its settings; until then it may not have
+    // got this one. A code is typed once: it is not said again later.
+    if (!control_waits(request) || request.rfind("extcode=", 0) == 0) return;
+    sent_control_.push_back(request);
+    while (sent_control_.size() > 8) sent_control_.pop_front();
 }
 
 void Mesh::delete_history(const ChatKey& key)
@@ -214,6 +243,11 @@ void Mesh::delete_all_history()
 void Mesh::set_background(bool on)
 {
     send_control(on ? "bg=1" : "bg=0");
+}
+
+void Mesh::set_bluetooth_pairing(bool open)
+{
+    send_control(open ? "btpair=1" : "btpair=0");
 }
 
 void Mesh::forget_bluetooth_phones()
@@ -243,6 +277,36 @@ void Mesh::set_app_connection(int mode)
 void Mesh::set_bluetooth_pin(bool on)
 {
     send_control(on ? "btpin=1" : "btpin=0");
+}
+
+void Mesh::set_radio_source(bool bluetooth)
+{
+    send_control(bluetooth ? "src=ble" : "src=cap");
+    // Shown at once: the service hangs up to change radios, and says which
+    // one it is when the link is back.
+    radio_source = bluetooth ? 1 : 0;
+    ++rev_link;
+    ++rev_config;
+}
+
+void Mesh::scan_radios(bool on)
+{
+    send_control(on ? "extscan=1" : "extscan=0");
+}
+
+void Mesh::pick_radio(const std::string& address, const std::string& name)
+{
+    send_control("extpick=" + address + "|" + name);
+}
+
+void Mesh::give_radio_code(const std::string& digits)
+{
+    send_control("extcode=" + digits);
+}
+
+void Mesh::forget_radio()
+{
+    send_control("extforget");
 }
 
 void Mesh::request_config()
@@ -286,6 +350,16 @@ void Mesh::poll()
             }
             set_state(LinkState::Syncing);
             last_rx_ms_ = last_hb_ms_ = now;
+            // Before the configuration is asked for: with no radio the service
+            // drops the client at that, and would not read what comes after.
+            // And without a radio the configuration never comes, so the
+            // settings of the service are asked for right away.
+            send_control("net?");
+            while (!pending_control_.empty()) {
+                const std::string request = pending_control_.front();
+                pending_control_.pop_front();
+                send_control(request);
+            }
             request_config();
         }
         return;
@@ -346,6 +420,7 @@ void Mesh::poll()
 
 void Mesh::on_frame(const std::string& payload)
 {
+    if (fd_ < 0) return;  // hung up on while reading: the rest is about the radio before
     meshtastic_FromRadio msg = meshtastic_FromRadio_init_zero;
     if (!pb_decode_msg(meshtastic_FromRadio_fields, payload, msg)) return;
 
@@ -533,15 +608,57 @@ void Mesh::on_packet(const meshtastic_MeshPacket& p)
             bluetooth_key = text.substr(9);
         } else if (text.rfind("mz:btconn=", 0) == 0) {
             bluetooth_conn = atoi(text.c_str() + 10);
+        } else if (text.rfind("mz:btpair=", 0) == 0) {
+            const int left       = atoi(text.c_str() + 10);
+            bluetooth_pair_until = left > 0 ? now_ms() + static_cast<uint64_t>(left) * 1000 : 0;
         } else if (text.rfind("mz:btpaired=", 0) == 0) {
             bluetooth_paired = atoi(text.c_str() + 12);
         } else if (text.rfind("mz:btpeer=", 0) == 0) {
             bluetooth_peer = text.substr(10);
         } else if (text.rfind("mz:netconn=", 0) == 0) {
             network_conn = atoi(text.c_str() + 11);
+        } else if (text.rfind("mz:src=", 0) == 0) {
+            radio_source = text.substr(7) == "ble" ? 1 : 0;
+        } else if (text.rfind("mz:extcan=", 0) == 0) {
+            ext_can = atoi(text.c_str() + 10);
+        } else if (text.rfind("mz:extaddr=", 0) == 0) {
+            ext_addr = text.substr(11);
+            // Which radio is in use is known with this: the source came just before.
+            const std::string tag = radio_tag(radio_source == 1, ext_addr);
+            if (tag != radio_tag_) {
+                radio_tag_ = tag;
+                radio_changed();
+            }
+        } else if (text.rfind("mz:extname=", 0) == 0) {
+            ext_name = text.substr(11);
+        } else if (text.rfind("mz:extstate=", 0) == 0) {
+            ext_state = text.substr(12);
+        } else if (text.rfind("mz:extwhy=", 0) == 0) {
+            ext_why = text.substr(10);
+        } else if (text.rfind("mz:extscan=", 0) == 0) {
+            ext_scanning = text.back() == '1';
+        } else if (text.rfind("mz:extdevs=", 0) == 0) {
+            ext_devs.clear();
+        } else if (text.rfind("mz:extdev=", 0) == 0) {
+            // address|rssi|paired|name, and the name may hold a "|" itself.
+            const std::string rest = text.substr(10);
+            const size_t a = rest.find('|');
+            const size_t b = a == std::string::npos ? a : rest.find('|', a + 1);
+            const size_t d = b == std::string::npos ? b : rest.find('|', b + 1);
+            if (d != std::string::npos) {
+                ExtRadio r;
+                r.address = rest.substr(0, a);
+                const std::string rssi = rest.substr(a + 1, b - a - 1);
+                r.heard  = !rssi.empty();
+                r.rssi   = atoi(rssi.c_str());
+                r.paired = rest[b + 1] == '1';
+                r.name   = rest.substr(d + 1);
+                ext_devs.push_back(std::move(r));
+            }
         } else if (text.rfind("mz:bt=", 0) == 0) {
             bluetooth = atoi(text.c_str() + 6);
         }
+        sent_control_.clear();
         ++rev_link;
         ++rev_config;
         return;
@@ -1476,10 +1593,43 @@ void Mesh::mark_read(const ChatKey& key)
     save_read_state();
 }
 
+// Another radio is in use. Nothing held is about it: not the nodes, not the
+// settings, not the conversations. Each radio has its own messages, and its own
+// record of what was read of them.
+void Mesh::radio_changed()
+{
+    nodes.clear();
+    sensors.clear();
+    chats.clear();
+    packet_log.clear();
+    info_asks_.clear();
+    pending_acks_.clear();
+    trace_ids_.clear();
+    my_num          = 0;
+    my_info         = {};
+    metadata        = {};
+    has_metadata    = false;
+    config          = {};
+    modules         = {};
+    local_stats     = {};
+    has_local_stats = false;
+    for (meshtastic_Channel& c : channels) c = {};
+    history_loaded_ = false;
+    ever_ready_     = false;
+    load_read_state();
+    ++rev_nodes;
+    ++rev_chats;
+    ++rev_config;
+    ++rev_log;
+    // The service hangs up when the radio changes. Should it not have, what
+    // this radio knows is asked for from the start.
+    if (state_ == LinkState::Ready) disconnect("another radio");
+}
+
 void Mesh::load_history()
 {
     history_loaded_ = true;
-    for (StoredMsg& m : history_load()) {
+    for (StoredMsg& m : history_load(history_path(radio_tag_))) {
         if (m.outgoing ? m.from != my_num : m.from == my_num) continue;
         ChatKey key;
         if (m.to == kBroadcast) {
@@ -1493,9 +1643,14 @@ void Mesh::load_history()
     }
 }
 
+std::string Mesh::read_state_path() const
+{
+    return user_state_dir() + (radio_tag_.empty() ? "/read" : "/read-" + radio_tag_);
+}
+
 void Mesh::load_read_state()
 {
-    std::ifstream in(user_state_dir() + "/read");
+    std::ifstream in(read_state_path());
     std::string kind;
     uint32_t id = 0;
     uint32_t ts = 0;
@@ -1516,7 +1671,7 @@ void Mesh::save_read_state()
         if (c.last_read) out << (key.dm ? "d " : "c ") << key.id << ' ' << c.last_read << '\n';
     }
     out.close();
-    rename((dir + "/read.tmp").c_str(), (dir + "/read").c_str());
+    rename((dir + "/read.tmp").c_str(), read_state_path().c_str());
 }
 
 }  // namespace mz
