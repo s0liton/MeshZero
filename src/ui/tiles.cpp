@@ -290,7 +290,7 @@ void worker()
         }
         run_curl(args);
 
-        size_t got = 0, answered = 0;
+        size_t answered = 0;
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             for (size_t i = 0; i < batch.size(); ++i) {
@@ -300,7 +300,6 @@ void worker()
                 if (came != Got::Nothing) ++answered;
                 if (came == Got::Tile && rename(part.c_str(), paths[i].c_str()) == 0) {
                     g_failed.erase(batch[i].key);
-                    ++got;
                 } else {
                     unlink(part.c_str());
                     g_failed[batch[i].key] = now_ms() + (came == Got::Refused ? kAbsentMs : kRetryMs);

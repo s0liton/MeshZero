@@ -2,11 +2,11 @@
   "app_name": "MeshZero",
   "package_name": "meshzero",
   "bin_name": "meshzero",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Meshtastic client for the CardputerZero and Cap LoRa-1262",
   "store": {
-    "summary": "Meshtastic for the Cap LoRa-1262, with chat, DMs, node list and a Wi-Fi API",
-    "description": "A Meshtastic client for the CardputerZero with the Cap LoRa-1262.\n\n- Channel chat and direct messages, with delivery status. Messages that arrive while the app is closed are kept.\n- Node list with signal, hops, battery, distance and bearing. Traceroute, position requests, favourites, ignore.\n- Radar-style map of the nodes around you.\n- Settings for region, modem preset, channels and keys (with QR sharing), position, MQTT and more.\n\nThe radio can keep running after you leave the app if you turn on Run in background. Turn on Network Access (LAN) and MeshMonitor, the meshtastic CLI and the phone apps can use it over Wi-Fi on port 4403, several at once.\n\nThe radio side is the official Meshtastic Linux daemon, so it works with any other Meshtastic device. Needs the Cap LoRa-1262. Power the device off before attaching it.\n\nNot affiliated with or endorsed by the Meshtastic project.",
+    "summary": "Meshtastic for the Cap LoRa-1262 or a Bluetooth radio: chat, DMs, nodes, maps, Wi-Fi API",
+    "description": "A Meshtastic client for the CardputerZero, with the Cap LoRa-1262 or a Meshtastic radio over Bluetooth.\n\n- Channel chat and direct messages, with delivery status, reactions, replies and alert sounds. Messages that arrive while the app is closed are kept.\n- Node list with signal, hops, battery, distance, bearing and sensor readings. Search, filters, traceroute, position requests, favourites, ignore.\n- A radar of the nodes around you, or street and topographic maps that are kept for use without a network.\n- Settings for region, modem preset, channels and keys (with QR sharing), position, MQTT and more.\n- Korean: Hangul is shown, and can be typed with the two-set layout.\n\nNo cap? Pick a Meshtastic radio with Bluetooth of its own, such as a Heltec or a T-Beam, in Setup > Radio (early access).\n\nThe radio can keep running after you leave the app if you turn on Run in background. Set Setup > App connection to Wi-Fi and MeshMonitor, the meshtastic CLI and the phone apps can use it on port 4403, several at once, or to Bluetooth for a phone app.\n\nThe radio side is the official Meshtastic Linux daemon, so it works with any other Meshtastic device. Power the device off before attaching the cap.\n\nNot affiliated with or endorsed by the Meshtastic project.",
     "categories": [
       "Radio & Comms"
     ],
