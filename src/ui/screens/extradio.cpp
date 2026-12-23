@@ -233,12 +233,15 @@ public:
             if (mesh.ext_state == "code") code_row_ = action("Type the code");
             if (picked && mesh.ext_state != "ready") retry_row_ = action("Try again");
             if (picked) forget_row_ = action("Forget this radio");
-        } else if (mesh.ext_can != 0 && !mesh.ext_addr.empty()) {
+        } else if (mesh.ext_can != 0) {
             // The other radio, kept for when it is wanted again.
-            row("Bluetooth radio", radio_label(mesh.ext_name, mesh.ext_addr), false);
-            row("Status", "not in use", false);
-            find_row_   = action("Find radios");
-            forget_row_ = action("Forget this radio");
+            if (!mesh.ext_addr.empty()) {
+                row("Bluetooth radio", radio_label(mesh.ext_name, mesh.ext_addr), false);
+                row("Status", "not in use", false);
+            }
+            // Always in sight: picking a radio there is how one is first used.
+            find_row_ = action("Find radios");
+            if (!mesh.ext_addr.empty()) forget_row_ = action("Forget this radio");
         }
         list_->set_items(items);
     }
