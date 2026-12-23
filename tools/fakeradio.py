@@ -378,40 +378,54 @@ class Radio:
         while True:
             conn, _ = server.accept()
             with self.lock:
-                self.conn = conn
+                old, self.conn = self.conn, conn
             if not started:
                 started = True
                 threading.Thread(target=self.background, daemon=True).start()
-            buffer = b""
-            while True:
+            if not self.args.take_over:
+                self.handle(conn)
+                continue
+            # As the firmware on Wi-Fi does: the app that came last has the
+            # radio, and the one before is let go.
+            if old is not None:
                 try:
-                    chunk = conn.recv(4096)
+                    old.shutdown(socket.SHUT_RDWR)
                 except OSError:
-                    chunk = b""
-                if not chunk:
+                    pass
+            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+
+    def handle(self, conn):
+        buffer = b""
+        while True:
+            try:
+                chunk = conn.recv(4096)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                break
+            buffer += chunk
+            while True:
+                start = buffer.find(b"\x94\xc3")
+                if start < 0 or len(buffer) < start + 4:
                     break
-                buffer += chunk
-                while True:
-                    start = buffer.find(b"\x94\xc3")
-                    if start < 0 or len(buffer) < start + 4:
-                        break
-                    length = struct.unpack(">H", buffer[start + 2:start + 4])[0]
-                    if len(buffer) < start + 4 + length:
-                        break
-                    frame = buffer[start + 4:start + 4 + length]
-                    buffer = buffer[start + 4 + length:]
-                    msg = mesh_pb2.ToRadio()
-                    msg.ParseFromString(frame)
-                    which = msg.WhichOneof("payload_variant")
-                    if which == "want_config_id":
-                        self.send_config(msg.want_config_id)
-                    elif which == "packet":
-                        self.on_packet(msg.packet)
-                    elif which == "heartbeat":
-                        self.send(mesh_pb2.FromRadio(queueStatus=mesh_pb2.QueueStatus(free=16, maxlen=16)))
-            with self.lock:
+                length = struct.unpack(">H", buffer[start + 2:start + 4])[0]
+                if len(buffer) < start + 4 + length:
+                    break
+                frame = buffer[start + 4:start + 4 + length]
+                buffer = buffer[start + 4 + length:]
+                msg = mesh_pb2.ToRadio()
+                msg.ParseFromString(frame)
+                which = msg.WhichOneof("payload_variant")
+                if which == "want_config_id":
+                    self.send_config(msg.want_config_id)
+                elif which == "packet":
+                    self.on_packet(msg.packet)
+                elif which == "heartbeat":
+                    self.send(mesh_pb2.FromRadio(queueStatus=mesh_pb2.QueueStatus(free=16, maxlen=16)))
+        with self.lock:
+            if self.conn is conn:
                 self.conn = None
-            conn.close()
+        conn.close()
 
 
 if __name__ == "__main__":
@@ -431,6 +445,8 @@ if __name__ == "__main__":
     parser.add_argument("--home", metavar="LAT,LON", help="where the mesh is, instead of Amsterdam")
     parser.add_argument("--node", metavar="HEX", help="the radio's node number, for a second radio next to the first")
     parser.add_argument("--owner", metavar="SHORT,LONG", help="what the radio's owner is called")
+    parser.add_argument("--take-over", action="store_true",
+                        help="like the firmware on Wi-Fi: a new connection drops the one before")
     options = parser.parse_args()
     if options.node:
         MY_NUM = int(options.node, 16)

@@ -1886,10 +1886,13 @@ public:
         // First of all, which radio: the rest of this page is about that one.
         const bool have = mesh.ever_ready();
         header("Radio");
-        entry("Radio", mesh.external_radio() ? (mesh.ext_name.empty() ? "Bluetooth" : mesh.ext_name) : "LoRa cap",
-              "Which radio MeshZero uses: the LoRa cap, or a Meshtastic radio with Bluetooth, such as a Heltec or a "
-              "T-Beam, used instead of the cap. The cap is then left alone for other apps. Each radio keeps its own "
-              "settings, nodes and messages.",
+        entry("Radio",
+              mesh.net_radio()        ? "Wi-Fi " + mesh.net_addr
+              : mesh.external_radio() ? (mesh.ext_name.empty() ? "Bluetooth" : mesh.ext_name)
+                                      : "LoRa cap",
+              "Which radio MeshZero uses: the LoRa cap, or a Meshtastic radio with Bluetooth or Wi-Fi of its own, "
+              "such as a Heltec or a T-Beam, used instead of the cap. The cap is then left alone for other apps. "
+              "Each radio keeps its own settings, nodes and messages.",
               [a]() { a->push(make_ext_radio(*a)); });
         if (have) {
             entry("Region", region_name(mesh.config.lora.region), kRegionAbout,

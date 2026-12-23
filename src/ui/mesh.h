@@ -237,7 +237,9 @@ public:
         bool heard   = false;  // it was seen in this search, so rssi means something
         bool paired  = false;
     };
-    int radio_source     = -1;     // -1 unknown, 0 the cap, 1 Bluetooth
+    int radio_source     = -1;     // -1 unknown, else a RadioSource: 0 the cap, 1 Bluetooth, 2 the network
+    std::string net_addr;          // the radio on the network, when one was set
+    std::string net_why;           // why there is no link to it, when there is none
     int ext_can          = -1;     // this build can use a radio over Bluetooth: -1 unknown, 0, 1
     std::string ext_addr;          // the radio that was picked
     std::string ext_name;
@@ -248,7 +250,9 @@ public:
     bool ext_scanning    = false;  // the service is looking for radios
     std::vector<ExtRadio> ext_devs;
     bool external_radio() const { return radio_source == 1; }
-    void set_radio_source(bool bluetooth);
+    bool net_radio() const { return radio_source == 2; }
+    void set_radio_source(int source);  // a RadioSource
+    void set_net_radio(const std::string& address);
     void scan_radios(bool on);
     void pick_radio(const std::string& address, const std::string& name);
     void give_radio_code(const std::string& digits);  // empty calls the pairing off

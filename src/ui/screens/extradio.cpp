@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // A Meshtastic radio used over Bluetooth instead of the cap: its settings page,
 // the list of radios found, and the page that asks for the radio's code.
+#include "common/history.h"
 #include "common/util.h"
 #include "ui/app.h"
 
@@ -101,7 +102,7 @@ public:
         if (i >= devs_.size()) return true;
         const Mesh::ExtRadio& d = devs_[i];
         mesh.pick_radio(d.address, d.name);
-        if (!mesh.external_radio()) mesh.set_radio_source(true);
+        if (!mesh.external_radio()) mesh.set_radio_source(1);
         app.toast("Connecting to " + radio_label(d.name, d.address));
         app.pop();
         return true;
@@ -215,9 +216,22 @@ public:
             items.push_back(std::move(it));
             return static_cast<int>(items.size()) - 1;
         };
-        find_row_ = code_row_ = retry_row_ = forget_row_ = -1;
-        row("Radio", mesh.external_radio() ? "Bluetooth radio" : "LoRa cap", true);
-        if (mesh.external_radio()) {
+        find_row_ = code_row_ = retry_row_ = forget_row_ = addr_row_ = -1;
+        row("Radio", mesh.net_radio() ? "Wi-Fi radio" : mesh.external_radio() ? "Bluetooth radio" : "LoRa cap", true);
+        if (mesh.net_radio()) {
+            const bool up = mesh.ready();
+            addr_row_     = static_cast<int>(items.size());
+            row("Address", mesh.net_addr.empty() ? "none set" : mesh.net_addr, true);
+            row("Status", up ? "connected" : mesh.net_addr.empty() ? "no address" : "connecting", false);
+            if (!mesh.net_why.empty() && !up) {
+                ui::ListItem it;
+                it.text      = ui::clean(mesh.net_why, true);
+                it.has_color = true;
+                it.color     = ui::c_dim();
+                items.push_back(std::move(it));
+            }
+            if (!mesh.net_addr.empty() && !up) retry_row_ = action("Try again");
+        } else if (mesh.external_radio()) {
             const bool picked = !mesh.ext_addr.empty();
             row("Device", picked ? (mesh.ext_name.empty() ? mesh.ext_addr : mesh.ext_name) : "none picked", false);
             if (picked) row("Address", mesh.ext_addr, false);
@@ -253,8 +267,12 @@ public:
         if (key.is_char('?')) {
             app.push(make_text_view(
                 app, "Radio",
-                "Which radio MeshZero uses: the LoRa cap, or a Meshtastic radio with Bluetooth, such as a Heltec or "
-                "a T-Beam. With a radio over Bluetooth the cap is left alone for other apps.\n\n"
+                "Which radio MeshZero uses: the LoRa cap, or a Meshtastic radio with Bluetooth or Wi-Fi of its own, "
+                "such as a Heltec or a T-Beam. With another radio the cap is left alone for other apps.\n\n"
+                "A radio on Wi-Fi is reached at its IP address, which its screen or the phone app shows; it has to "
+                "be on the same network as this device. It talks to one app at a time, so point MeshMonitor and the "
+                "phone apps at this device instead (App connection: Wi-Fi in Setup), and they share it through "
+                "MeshZero. On ESP32 radios such as the Heltec, Bluetooth is off while Wi-Fi is on.\n\n"
                 "One is in use at a time. Change it here as often as you like: the radio on Bluetooth stays paired "
                 "while the cap is in use, and each radio keeps its own settings, nodes and messages.\n\n"
                 "Find radios lists the ones in reach. Pick one and it connects. If it asks for a code, the radio "
@@ -274,20 +292,32 @@ public:
         if (i == 0) {
             const std::string other =
                 mesh.ext_addr.empty() ? "Bluetooth radio" : "Bluetooth: " + radio_label(mesh.ext_name, mesh.ext_addr);
-            app.push(make_picker(app, "Radio", {"LoRa cap", other}, mesh.external_radio() ? 1 : 0,
+            const std::string net = mesh.net_addr.empty() ? "Wi-Fi radio" : "Wi-Fi: " + mesh.net_addr;
+            app.push(make_picker(app, "Radio", {"LoRa cap", other, net}, mesh.radio_source < 0 ? 0 : mesh.radio_source,
                                  [m, a](int choice) {
                                      if (choice == 0) {
-                                         m->set_radio_source(false);
+                                         m->set_radio_source(0);
                                      } else if (choice == 1) {
                                          if (m->ext_can == 0) {
                                              a->toast("This build has no Bluetooth", true);
                                          } else if (m->ext_addr.empty()) {
                                              a->push(make_ext_radio_find(*a));
                                          } else {
-                                             m->set_radio_source(true);
+                                             m->set_radio_source(1);
+                                         }
+                                     } else if (choice == 2) {
+                                         if (m->net_addr.empty()) {
+                                             a->push(make_net_radio_address(*a));
+                                         } else {
+                                             m->set_radio_source(2);
                                          }
                                      }
                                  }));
+        } else if (i == addr_row_) {
+            app.push(make_net_radio_address(app));
+        } else if (i == retry_row_ && mesh.net_radio()) {
+            mesh.set_net_radio(mesh.net_addr);
+            app.toast("Trying again");
         } else if (i == find_row_) {
             app.push(make_ext_radio_find(app));
         } else if (i == code_row_) {
@@ -314,6 +344,7 @@ private:
     int code_row_   = -1;
     int retry_row_  = -1;
     int forget_row_ = -1;
+    int addr_row_   = -1;
 };
 
 }  // namespace
@@ -321,6 +352,29 @@ private:
 std::unique_ptr<Screen> make_ext_radio(App& app)
 {
     return std::make_unique<ExtRadioScreen>(app);
+}
+
+// Asks for the address of a radio on Wi-Fi, and uses that radio.
+std::unique_ptr<Screen> make_net_radio_address(App& app)
+{
+    Mesh* m = &app.mesh;
+    App* a  = &app;
+    return make_input(app, "Wi-Fi radio", m->net_addr, 21,
+                      "The radio's IP address, as its screen or the phone app shows it, such as 192.168.1.50. "
+                      "Another port than 4403 goes after a colon.",
+                      [m, a](const std::string& text) {
+                          std::string host;
+                          uint16_t port = 0;
+                          if (!parse_net_radio(text, host, port)) {
+                              a->toast("That is not an IP address", true);
+                              return false;
+                          }
+                          m->set_net_radio(port == kNetRadioPort ? host : host + ":" + std::to_string(port));
+                          if (!m->net_radio()) m->set_radio_source(2);
+                          a->toast("Connecting to " + host);
+                          return true;
+                      },
+                      "0123456789.:");
 }
 
 std::unique_ptr<Screen> make_ext_radio_find(App& app)

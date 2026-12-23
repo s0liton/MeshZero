@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -21,15 +23,49 @@ std::string history_dir()
     return env && env[0] ? env : "/var/lib/meshzero";
 }
 
-std::string radio_tag(bool bluetooth, const std::string& address)
+std::string radio_tag(RadioSource source, const std::string& address)
 {
-    if (!bluetooth) return "";
+    if (source == RadioSource::Cap) return "";
+    if (source == RadioSource::Net) {
+        std::string host;
+        uint16_t port = 0;
+        if (!parse_net_radio(address, host, port)) return "net-none";
+        std::string tag = "net-" + host;
+        for (char& c : tag) {
+            if (c == '.') c = '-';
+        }
+        return port == kNetRadioPort ? tag : tag + "-" + std::to_string(port);
+    }
     std::string tag;
     for (const char c : address) {
         if (isxdigit(static_cast<unsigned char>(c))) tag += static_cast<char>(toupper(static_cast<unsigned char>(c)));
     }
     // With no radio picked there is nothing to keep, and it is not the cap's.
     return tag.empty() ? "none" : tag;
+}
+
+bool parse_net_radio(const std::string& text, std::string& host, uint16_t& port)
+{
+    const size_t colon = text.find(':');
+    host               = text.substr(0, colon);
+    port               = kNetRadioPort;
+    in_addr addr{};
+    if (host.empty() || inet_pton(AF_INET, host.c_str(), &addr) != 1) return false;
+    if (colon != std::string::npos) {
+        const std::string digits = text.substr(colon + 1);
+        if (digits.empty() || digits.size() > 5) return false;
+        for (const char c : digits) {
+            if (!isdigit(static_cast<unsigned char>(c))) return false;
+        }
+        const long n = strtol(digits.c_str(), nullptr, 10);
+        if (n < 1 || n > 65535) return false;
+        port = static_cast<uint16_t>(n);
+    }
+    // Written back the one way, so that the same radio always has the same tag.
+    char buf[INET_ADDRSTRLEN] = {};
+    inet_ntop(AF_INET, &addr, buf, sizeof(buf));
+    host = buf;
+    return true;
 }
 
 std::string history_path(const std::string& tag)

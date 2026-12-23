@@ -40,10 +40,21 @@ struct StoredMsg {
 };
 
 std::string history_dir();
+// The port the Meshtastic firmware serves its API on.
+constexpr uint16_t kNetRadioPort = 4403;
+
+// Which radio MeshZero uses.
+enum class RadioSource { Cap = 0, Bluetooth = 1, Net = 2 };
+
 // Every radio has a log of its own, told apart by a tag: none for the LoRa
-// cap, which keeps the log there has always been, and the address for a radio
-// on Bluetooth. Whatever else is kept by radio carries the same tag.
-std::string radio_tag(bool bluetooth, const std::string& address);
+// cap, which keeps the log there has always been, the address for a radio on
+// Bluetooth, and "net-" and its address for one on the network. Whatever else
+// is kept by radio carries the same tag.
+std::string radio_tag(RadioSource source, const std::string& address);
+
+// A radio on the network: an IPv4 address, with ":port" when it is not 4403.
+// False when the text is no such address.
+bool parse_net_radio(const std::string& text, std::string& host, uint16_t& port);
 std::string history_path(const std::string& tag = "");
 
 class HistoryWriter {

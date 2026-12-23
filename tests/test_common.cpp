@@ -299,9 +299,24 @@ static void test_history()
     CHECK(history_remove([](const StoredMsg&) { return true; }, path + ".missing"));
 
     // A log for each radio: the cap keeps the one there has always been.
-    CHECK(radio_tag(false, "C0:FF:EE:00:00:01").empty());
-    CHECK(radio_tag(true, "c0:ff:ee:00:00:01") == "C0FFEE000001");
-    CHECK(radio_tag(true, "") == "none");
+    CHECK(radio_tag(RadioSource::Cap, "C0:FF:EE:00:00:01").empty());
+    CHECK(radio_tag(RadioSource::Bluetooth, "c0:ff:ee:00:00:01") == "C0FFEE000001");
+    CHECK(radio_tag(RadioSource::Bluetooth, "") == "none");
+    CHECK(radio_tag(RadioSource::Net, "10.0.0.50") == "net-10-0-0-50");
+    CHECK(radio_tag(RadioSource::Net, "10.0.0.50:4403") == "net-10-0-0-50");
+    CHECK(radio_tag(RadioSource::Net, "10.0.0.50:4410") == "net-10-0-0-50-4410");
+    CHECK(radio_tag(RadioSource::Net, "") == "net-none");
+    {
+        std::string host;
+        uint16_t port = 0;
+        CHECK(parse_net_radio("192.168.1.7", host, port) && host == "192.168.1.7" && port == 4403);
+        CHECK(parse_net_radio("192.168.1.7:9000", host, port) && port == 9000);
+        CHECK(!parse_net_radio("192.168.1", host, port));
+        CHECK(!parse_net_radio("meshtastic.local", host, port));
+        CHECK(!parse_net_radio("192.168.1.7:", host, port));
+        CHECK(!parse_net_radio("192.168.1.7:70000", host, port));
+        CHECK(!parse_net_radio("192.168.1.7:12a", host, port));
+    }
     CHECK(history_path() == history_dir() + "/messages.log");
     CHECK(history_path("C0FFEE000001") == history_dir() + "/messages-C0FFEE000001.log");
     unlink(path.c_str());

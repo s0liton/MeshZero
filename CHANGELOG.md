@@ -1,16 +1,18 @@
 # Changelog
 
 ## 0.4.0
-No cap? No problem. MeshZero can now use a Meshtastic radio with Bluetooth of its own instead of the Cap LoRa-1262, and it reads and writes Korean. Thanks to everyone who asked for these in #15 and #17.
+No cap? No problem. MeshZero can now use a Meshtastic radio with Bluetooth or Wi-Fi of its own instead of the Cap LoRa-1262, and it reads and writes Korean. Thanks to everyone who asked for these in #15 and #17.
 
 **Added**
 - **Radio over Bluetooth (#15, early access):** Setup > Radio chooses between the LoRa cap and a Meshtastic radio with Bluetooth, such as a Heltec or a T-Beam. Find radios lists the ones nearby; pick one and type the code it shows, if it asks for one. It connects again by itself when it comes back into reach, and gives up after a few tries if the radio lets nothing through (as after a reset), saying what to do. While it is in use the cap is free for other apps.
+- **Radio over Wi-Fi (early access):** Setup > Radio > Wi-Fi radio uses a Meshtastic radio on your network, such as a Heltec on Wi-Fi, at its IP address (or `meshzerod radio wifi ADDRESS`). Such a radio serves one app at a time, so point MeshMonitor and the phone apps at the Cardputer: MeshZero shares the radio with all of them. If another app keeps taking the radio's connection, MeshZero backs off and says so instead of fighting over it.
 - **Each radio keeps its own messages:** the cap and each radio on Bluetooth have their own chats and unread counts, so switching never mixes them. Delete all messages deletes only those of the radio in use.
 - **Korean (#17):** messages, channel names and node names in Hangul are shown instead of question marks. Setup > Keyboard > English + Korean adds two-set Korean typing; Ctrl+Space, or a Korean keyboard's Hangul key, switches while writing.
 - **GPS notice:** turning the GPS on says that a first fix can take a few minutes, and to keep MeshZero open unless it runs in the background.
 
 **Changed**
 - **Phone pairing over Bluetooth is on request:** choose "Pair a new phone" in Setup > App connection to let a phone pair for two minutes. Until a phone is paired the device is not advertised at all. Pairing "Without a code" now pairs too; the phone only asks you to agree.
+- **Find radios** is on the Radio page from the start, not only after a Bluetooth radio was picked.
 - **Setup is tidier:** sections are Radio, Channels, This node, Modules, Connections (App connection, Run in background), MeshZero (sounds, keyboard, units, colour, compass, maps, updates, help) and Maintenance. Adding channels from a link, a QR code or a community setup is one row, Add channels. Setup works with no radio connected, showing only what belongs to the app.
 - **Fonts are mapped instead of loaded whole**, so the new Korean font only takes memory where it is drawn.
 

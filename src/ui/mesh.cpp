@@ -123,6 +123,8 @@ std::string Mesh::offline_text()
     if (note == "ext-connect") return "connecting";
     if (note == "ext-pair" || note == "ext-code") return "pairing";
     if (note == "ext-stopped") return "not connected";
+    if (note == "net-none") return "no radio address";
+    if (note == "net-connect") return "connecting";
     return "radio offline";
 }
 
@@ -191,7 +193,7 @@ void Mesh::send_to_radio(const meshtastic_ToRadio& msg)
 // twice does no harm. Nothing else is kept, least of all deleting messages.
 static bool control_waits(const std::string& request)
 {
-    return request.rfind("src=", 0) == 0 || request.rfind("ext", 0) == 0;
+    return request.rfind("src=", 0) == 0 || request.rfind("ext", 0) == 0 || request.rfind("netaddr=", 0) == 0;
 }
 
 void Mesh::send_control(const std::string& request)
@@ -279,14 +281,21 @@ void Mesh::set_bluetooth_pin(bool on)
     send_control(on ? "btpin=1" : "btpin=0");
 }
 
-void Mesh::set_radio_source(bool bluetooth)
+void Mesh::set_radio_source(int source)
 {
-    send_control(bluetooth ? "src=ble" : "src=cap");
+    send_control(source == 1 ? "src=ble" : source == 2 ? "src=net" : "src=cap");
     // Shown at once: the service hangs up to change radios, and says which
     // one it is when the link is back.
-    radio_source = bluetooth ? 1 : 0;
+    radio_source = source;
     ++rev_link;
     ++rev_config;
+}
+
+void Mesh::set_net_radio(const std::string& address)
+{
+    send_control("netaddr=" + address);
+    net_addr = address;
+    ++rev_link;
 }
 
 void Mesh::scan_radios(bool on)
@@ -618,13 +627,19 @@ void Mesh::on_packet(const meshtastic_MeshPacket& p)
         } else if (text.rfind("mz:netconn=", 0) == 0) {
             network_conn = atoi(text.c_str() + 11);
         } else if (text.rfind("mz:src=", 0) == 0) {
-            radio_source = text.substr(7) == "ble" ? 1 : 0;
+            const std::string src = text.substr(7);
+            radio_source          = src == "ble" ? 1 : src == "net" ? 2 : 0;
+        } else if (text.rfind("mz:netaddr=", 0) == 0) {
+            net_addr = text.substr(11);
+        } else if (text.rfind("mz:netwhy=", 0) == 0) {
+            net_why = text.substr(10);
         } else if (text.rfind("mz:extcan=", 0) == 0) {
             ext_can = atoi(text.c_str() + 10);
         } else if (text.rfind("mz:extaddr=", 0) == 0) {
             ext_addr = text.substr(11);
             // Which radio is in use is known with this: the source came just before.
-            const std::string tag = radio_tag(radio_source == 1, ext_addr);
+            const RadioSource src = static_cast<RadioSource>(radio_source < 0 ? 0 : radio_source);
+            const std::string tag = radio_tag(src, src == RadioSource::Net ? net_addr : ext_addr);
             if (tag != radio_tag_) {
                 radio_tag_ = tag;
                 radio_changed();

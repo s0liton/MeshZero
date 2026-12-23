@@ -138,6 +138,7 @@ std::unique_ptr<Screen> make_bluetooth_pairing(App& app);
 // settings page, the list of radios found, and the page that asks for its code.
 std::unique_ptr<Screen> make_ext_radio(App& app);
 std::unique_ptr<Screen> make_ext_radio_find(App& app);
+std::unique_ptr<Screen> make_net_radio_address(App& app);
 std::unique_ptr<Screen> make_radio_code(App& app);
 // Scrollable text ending in the credit line and a QR code for the link.
 std::unique_ptr<Screen> make_about_view(App& app, const std::string& title, const std::string& text,

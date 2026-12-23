@@ -154,6 +154,9 @@ if(MESHZERO_BUILD_TESTS)
         if(_mz_no_meshtastic EQUAL 0)
             add_test(NAME proxy COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_proxy.py" "$<TARGET_FILE:meshzerod>")
+            # A radio on the network, such as a Heltec on Wi-Fi, instead of the cap.
+            add_test(NAME netradio COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_netradio.py" "$<TARGET_FILE:meshzerod>")
         else()
             message(STATUS "Python package 'meshtastic' not found; skipping the proxy end-to-end test")
         endif()

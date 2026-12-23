@@ -3,7 +3,7 @@
 ![Social Preview of App](assets/social-preview.png)
 
 A Meshtastic client for the M5Stack CardputerZero, with the Cap LoRa-1262 or a
-Meshtastic radio over Bluetooth.
+Meshtastic radio over Bluetooth or Wi-Fi.
 
 The Cardputer Zero needed a fully featured meshtastic client, but the only
 available app was their built in LoRa app, which is a basic implementation.
@@ -46,8 +46,8 @@ other mesh networking technologies.
   or the phone apps over Wi-Fi, or Bluetooth for the phone apps (early
   access) when there is no Wi-Fi. Setup > App connection picks one.
 - Supports the new and old model Cap Lora 1262 modules.
-- Or no cap at all: use a Meshtastic radio with Bluetooth of its own, such as a
-  Heltec or a T-Beam (early access). Each radio keeps its own messages.
+- Or no cap at all: use a Meshtastic radio with Bluetooth or Wi-Fi of its own,
+  such as a Heltec or a T-Beam (early access). Each radio keeps its own messages.
 - Korean: messages and names in Hangul are shown, and Setup > Keyboard adds
   two-set Korean typing (Ctrl+Space switches).
 - Community Configs allow meshtastic groups/regions around the world to submit their
@@ -57,7 +57,7 @@ other mesh networking technologies.
 
 - CardputerZero on the official 64-bit Debian 13 image.
 - Cap LoRa-1262 with an appropriate antenna for your region, or a Meshtastic
-  radio with Bluetooth (early access).
+  radio with Bluetooth or Wi-Fi (early access).
 
 
 > [!IMPORTANT]
@@ -141,18 +141,31 @@ For MeshMonitor, set `MESHTASTIC_NODE_IP` to that address.
 The API has no authentication, same as any Meshtastic node with networking
 turned on, so while it is on anyone on your network can use the radio.
 
-## A radio over Bluetooth (early access)
+## Another radio over Bluetooth or Wi-Fi (early access)
 
 Instead of the LoRa cap, MeshZero can use a Meshtastic radio that has Bluetooth
-of its own, such as a Heltec or a T-Beam, the way a phone app does. In Setup >
-Radio choose Find radios, pick yours, and type the code the radio shows if it
-asks for one. It connects again by itself when it comes back into reach.
+or Wi-Fi of its own, such as a Heltec or a T-Beam, the way a phone app does.
+The cap is then left free for other apps, and the cap and each radio keep their
+own messages. To go back, set Setup > Radio to LoRa cap; the other radio is
+remembered for next time.
 
-While it is in use the cap is left free for other apps, and phones cannot
-connect over Bluetooth (Wi-Fi still works). The cap and each radio keep their
-own messages. To go back, set Setup > Radio to LoRa cap; the Bluetooth radio is
-remembered for next time. If a radio was reset, choose Forget this radio and
-pick it again.
+**Over Bluetooth:** in Setup > Radio choose Find radios, pick yours, and type the
+code the radio shows if it asks for one. It connects again by itself when it
+comes back into reach. Phones cannot connect to MeshZero over Bluetooth
+meanwhile (Wi-Fi still works). If a radio was reset, choose Forget this radio
+and pick it again.
+
+**Over Wi-Fi:** in Setup > Radio set Radio to Wi-Fi radio and type the radio's IP
+address (its screen or the phone app shows it), with `:port` if it is not 4403.
+From a shell: `sudo -u meshzero meshzerod radio wifi 192.168.1.50`. The radio
+has to be on the same network as the Cardputer.
+
+> [!NOTE]
+> A radio on Wi-Fi serves one app at a time, and drops the one before for the
+> next. Point MeshMonitor and the phone apps at the Cardputer instead (Setup >
+> App connection: Wi-Fi): MeshZero shares the radio with all of them. On ESP32
+> radios such as the Heltec, Bluetooth is off while Wi-Fi is on, so such a radio
+> is used over one or the other.
 
 This has been tested against a simulated radio only so far: please report how
 it goes with yours.

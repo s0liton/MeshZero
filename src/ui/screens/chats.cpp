@@ -65,7 +65,7 @@ public:
             lv_obj_remove_flag(empty_, LV_OBJ_FLAG_HIDDEN);
             const std::string note = mesh.radio_note();
             // A radio over Bluetooth is a way out for someone with no cap.
-            const std::string other = mesh.ext_can != 0 ? "\n\nOr use a radio over Bluetooth: Setup > Radio." : "";
+            const std::string other = "\n\nOr use a radio over Bluetooth or Wi-Fi: Setup > Radio.";
             const std::string radio = mesh.ext_name.empty() ? "the radio" : ui::clean(mesh.ext_name, true);
             std::string text;
             if (note == "ext-none") {
@@ -78,6 +78,11 @@ public:
                 text = "Connecting to " + radio + "...";
             } else if (note == "ext-pair" || note == "ext-code") {
                 text = "Pairing with " + radio + "...";
+            } else if (note == "net-none") {
+                text = "No radio address\n\nSetup > Radio sets the address of the radio on Wi-Fi.";
+            } else if (note == "net-connect") {
+                text = "Connecting to the radio at " + mesh.net_addr + "..." +
+                       (mesh.net_why.empty() ? std::string() : "\n\n" + ui::clean(mesh.net_why, true));
             } else if (note == "ext-stopped") {
                 text = "Not connected to " + radio + "\n\nSetup > Radio says why, and tries again.";
             } else if (mesh.state() == LinkState::Syncing || note == "starting" || note == "stopped") {

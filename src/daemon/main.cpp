@@ -308,22 +308,50 @@ std::string read_line(const std::string& path)
 // Deletes the stored messages of one conversation, or of all of them, as the
 // app asks: "c<channel index>", "d<node number>" or "all". The app works out
 // conversations the same way when it loads the history.
-// Which radio is used: the LoRa cap, unless this says "bluetooth".
+// Which radio is used: the LoRa cap, unless this says "bluetooth" or "wifi".
 std::string radio_source_path()
 {
     return history_dir() + "/radio-source";
 }
 
-bool read_radio_external()
+RadioSource read_radio_source()
 {
-    return read_line(radio_source_path()) == "bluetooth";
+    const std::string text = read_line(radio_source_path());
+    return text == "bluetooth" ? RadioSource::Bluetooth : text == "wifi" ? RadioSource::Net : RadioSource::Cap;
 }
 
-bool write_radio_external(bool external)
+bool write_radio_source(RadioSource source)
 {
     FILE* f = fopen(radio_source_path().c_str(), "w");
     if (!f) return false;
-    fprintf(f, "%s\n", external ? "bluetooth" : "cap");
+    fprintf(f, "%s\n", source == RadioSource::Bluetooth ? "bluetooth" : source == RadioSource::Net ? "wifi" : "cap");
+    return fclose(f) == 0;
+}
+
+const char* radio_source_name(RadioSource source)
+{
+    return source == RadioSource::Bluetooth ? "ble" : source == RadioSource::Net ? "net" : "cap";
+}
+
+// The radio used over the network: its address, as parse_net_radio() takes it.
+std::string radio_net_path()
+{
+    return history_dir() + "/radio-wifi";
+}
+
+std::string read_net_radio()
+{
+    const std::string text = read_line(radio_net_path());
+    std::string host;
+    uint16_t port = 0;
+    return parse_net_radio(text, host, port) ? text : std::string();
+}
+
+bool write_net_radio(const std::string& address)
+{
+    FILE* f = fopen(radio_net_path().c_str(), "w");
+    if (!f) return false;
+    fprintf(f, "%s\n", address.c_str());
     return fclose(f) == 0;
 }
 
@@ -410,8 +438,10 @@ public:
     // Before load_bluetooth(): a radio on Bluetooth leaves none for the phones.
     void load_radio_source()
     {
-        source_on_file_ = read_radio_external();
-        external_       = BleRadio::supported() && source_on_file_;
+        source_on_file_ = read_radio_source();
+        external_       = BleRadio::supported() && source_on_file_ == RadioSource::Bluetooth;
+        net_radio_      = source_on_file_ == RadioSource::Net;
+        net_addr_       = read_net_radio();
         read_external_radio(ext_addr_, ext_name_);
         if (!is_bluetooth_address(ext_addr_)) ext_addr_.clear();
         ext_dirty_ = external_;
@@ -465,7 +495,7 @@ private:
     void stop_radio(const char* why);
     void reap_radio();
     void note_radio_status(const std::string& status);
-    void set_radio_source(bool external);
+    void set_radio_source(RadioSource source);
     void use_history();
     bool start_external();
     void watch_external(bool wanted);
@@ -520,7 +550,20 @@ private:
     // A radio with Bluetooth of its own, used instead of the cap.
     BleRadio ext_;
     bool external_            = false;  // that radio is the one in use
-    bool source_on_file_      = false;  // what the setting was when last read
+    RadioSource source_on_file_ = RadioSource::Cap;  // what the setting was when last read
+    RadioSource source() const
+    {
+        return external_ ? RadioSource::Bluetooth : net_radio_ ? RadioSource::Net : RadioSource::Cap;
+    }
+
+    // A radio on the network, such as a Heltec on Wi-Fi, used instead of the
+    // cap over the same link as the cap's radio daemon, at its own address.
+    bool net_radio_            = false;  // that radio is the one in use
+    std::string net_addr_;               // where, as parse_net_radio() takes it
+    std::string net_why_;                // why there is no link to it, when there is none
+    int net_drops_             = 0;      // links to it that soon ended, in a row
+    uint64_t net_up_ms_        = 0;      // when the link to it last came up
+    uint64_t upstream_since_ms_ = 0;     // when the link now being made was started
     bool ext_up_              = false;  // the link to it was working when last looked at
     bool ext_dirty_           = false;  // something about it changed since then
     std::string ext_addr_;              // which radio, by its Bluetooth address
@@ -607,12 +650,21 @@ void Proxy::upstream_connect()
     set_nonblock(upstream_fd_);
     int one = 1;
     setsockopt(upstream_fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    std::string host = upstream_host_;
+    uint16_t port    = upstream_port_;
+    if (net_radio_ && !parse_net_radio(net_addr_, host, port)) {
+        close(upstream_fd_);
+        upstream_fd_ = -1;
+        return;
+    }
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_port   = htons(upstream_port_);
-    inet_pton(AF_INET, upstream_host_.c_str(), &addr.sin_addr);
+    addr.sin_port   = htons(port);
+    inet_pton(AF_INET, host.c_str(), &addr.sin_addr);
+    upstream_since_ms_ = now_ms();
     const int rc = connect(upstream_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
     if (rc < 0 && errno != EINPROGRESS) {
+        if (net_radio_) net_why_ = std::string("cannot connect: ") + strerror(errno);
         close(upstream_fd_);
         upstream_fd_ = -1;
         return;
@@ -626,10 +678,29 @@ void Proxy::upstream_close(const char* why)
 {
     if (upstream_fd_ < 0) return;
     if (!upstream_connecting_) logf("radio link lost (%s)", why);
+    const uint64_t now   = now_ms();
+    const bool was_up    = !upstream_connecting_;
     close(upstream_fd_);
     upstream_fd_         = -1;
     upstream_connecting_ = false;
-    next_connect_ms_     = now_ms() + kReconnectMs;
+    next_connect_ms_     = now + kReconnectMs;
+    if (net_radio_) {
+        // The firmware serves one app at a time and drops the one before for
+        // the next: two apps that both keep coming back throw each other off
+        // for good. A link that ends soon after it came up is taken as that,
+        // and tried again less and less often.
+        if (!was_up || now - net_up_ms_ < 60000) {
+            ++net_drops_;
+        } else {
+            net_drops_ = 0;
+        }
+        next_connect_ms_ = now + std::min<uint64_t>(kReconnectMs << std::min(net_drops_, 6), 120000);
+        net_why_ = was_up && now - net_up_ms_ < 60000
+                       ? "the radio closed the connection. If another app uses it, such as MeshMonitor, point that app at "
+                         "this device instead: the radio serves one app at a time"
+                       : was_up ? why : std::string("cannot connect: ") + why;
+        ext_dirty_ = true;
+    }
     upstream_lost();
 }
 
@@ -1082,9 +1153,12 @@ void Proxy::watch_radio(bool asked)
     if (!clients_.empty()) last_client_ms_ = now;
     const bool wanted = background_ || !clients_.empty() || (last_client_ms_ != 0 && now - last_client_ms_ < 10000);
     watch_external(wanted);
+    if (net_radio_) {
+        note_radio_status(upstream_up() ? "ok" : net_addr_.empty() ? "net-none" : "net-connect");
+    }
     if (radio_cmd_.empty()) return;
     reap_radio();
-    if (external_) {
+    if (external_ || net_radio_) {
         // The radio is somewhere else: the cap is left for other apps to use.
         if (radio_pid_ > 0 && radio_stop_ms_ == 0) {
             stop_radio("another radio is in use");
@@ -1239,7 +1313,7 @@ void Proxy::external_changed()
 // Bluetooth are different conversations, on different meshes even.
 void Proxy::use_history()
 {
-    const std::string path = history_path(radio_tag(external_, ext_addr_));
+    const std::string path = history_path(radio_tag(source(), net_radio_ ? net_addr_ : ext_addr_));
     if (path == history_file_) return;
     history_file_ = path;
     history_      = HistoryWriter(path);
@@ -1248,21 +1322,36 @@ void Proxy::use_history()
     outgoing_order_.clear();
 }
 
-// Switches between the LoRa cap and a radio on Bluetooth. Whoever is
-// connected is dropped, as what they know is about the other radio.
-void Proxy::set_radio_source(bool external)
+// Switches between the LoRa cap, a radio on Bluetooth and one on the network.
+// Whoever is connected is dropped, as what they know is about the other radio.
+void Proxy::set_radio_source(RadioSource to)
 {
-    if (external && !BleRadio::supported()) external = false;
-    if (external == external_) return;
-    if (write_radio_external(external)) {
-        source_on_file_ = external;
+    if (to == RadioSource::Bluetooth && !BleRadio::supported()) to = RadioSource::Cap;
+    if (to == source()) return;
+    if (write_radio_source(to)) {
+        source_on_file_ = to;
     } else {
         logf("cannot save %s: %s", radio_source_path().c_str(), strerror(errno));
     }
-    logf("radio: %s", external ? "one on Bluetooth" : "the LoRa cap");
-    if (external) {
+    logf("radio: %s", to == RadioSource::Bluetooth ? "one on Bluetooth"
+                      : to == RadioSource::Net    ? "one on the network"
+                                                  : "the LoRa cap");
+    // Letting go of the one in use.
+    if (external_) {
+        external_ = false;
+        ext_.set_wanted(false);
+        if (ext_up_) {
+            ext_up_ = false;
+            upstream_lost();
+        }
+    } else {
         upstream_close("another radio was picked");
-        external_ = true;
+    }
+    external_  = to == RadioSource::Bluetooth;
+    net_radio_ = to == RadioSource::Net;
+    net_drops_ = 0;
+    net_why_.clear();
+    if (external_) {
         // One use of Bluetooth at a time: with the radio on it, phones come in
         // over Wi-Fi. The setting itself is kept for when the cap is back.
         if (bt_enabled_) {
@@ -1270,17 +1359,10 @@ void Proxy::set_radio_source(bool external)
             apps_dirty_ = true;
             watch_bluetooth();
         }
-    } else {
-        external_ = false;
-        ext_.set_wanted(false);
-        if (ext_up_) {
-            ext_up_ = false;
-            upstream_lost();
-        }
-        next_connect_ms_ = 0;
-        radio_retry_ms_  = 0;
-        radio_status_.clear();
     }
+    next_connect_ms_ = 0;
+    radio_retry_ms_  = 0;
+    radio_status_.clear();
     use_history();
     ext_dirty_ = true;
     watch_radio(true);
@@ -1290,8 +1372,9 @@ void Proxy::send_external(Client& c)
 {
     // extcan: whether this build can use a radio over Bluetooth at all.
     for (const std::string& setting :
-         {std::string("src=") + (external_ ? "ble" : "cap"), std::string("extcan=") + (BleRadio::supported() ? "1" : "0"),
-          "extaddr=" + ext_addr_, "extname=" + ext_name_,
+         {std::string("src=") + radio_source_name(source()),
+          std::string("extcan=") + (BleRadio::supported() ? "1" : "0"), "netaddr=" + net_addr_,
+          "netwhy=" + (net_radio_ && !upstream_up() ? net_why_ : std::string()), "extaddr=" + ext_addr_, "extname=" + ext_name_,
           std::string("extstate=") + ble_radio_state_name(external_ ? ext_.state() : BleRadio::State::Off),
           "extwhy=" + (external_ || ext_.scanning() ? ext_.why() : std::string()),
           std::string("extscan=") + (ext_.scanning() ? "1" : "0"), "extdevs=" + std::to_string(ext_.found().size())}) {
@@ -1636,9 +1719,31 @@ void Proxy::on_control(Client& c, const std::string& request)
         set_pairing_window(request.back() == '1');
         return;
     }
-    if (request == "src=cap" || request == "src=ble") {
+    if (request == "src=cap" || request == "src=ble" || request == "src=net") {
         // Drops this client with the others when it changes anything.
-        set_radio_source(request == "src=ble");
+        set_radio_source(request == "src=ble"   ? RadioSource::Bluetooth
+                         : request == "src=net" ? RadioSource::Net
+                                                : RadioSource::Cap);
+        return;
+    }
+    if (request.rfind("netaddr=", 0) == 0) {
+        std::string host;
+        uint16_t port = 0;
+        if (!parse_net_radio(request.substr(8), host, port)) return;
+        const std::string address = port == kNetRadioPort ? host : host + ":" + std::to_string(port);
+        if (!write_net_radio(address)) logf("cannot save %s: %s", radio_net_path().c_str(), strerror(errno));
+        logf("radio on the network: %s picked", address.c_str());
+        // Picking the one already picked asks for another try.
+        const bool changed = address != net_addr_;
+        if (net_radio_ && changed) upstream_close("another radio was picked");
+        net_addr_  = address;
+        net_drops_ = 0;
+        net_why_.clear();
+        if (net_radio_) {
+            use_history();
+            next_connect_ms_ = 0;
+        }
+        tell_external();
         return;
     }
     if (request == "extscan=1" || request == "extscan=0") {
@@ -1849,9 +1954,9 @@ void Proxy::run()
             if (listen_fds_.empty()) start_listening();
             // 'meshzerod bluetooth on|off' does the same for Bluetooth.
             // With both switched on, as only editing the files can do, the network stays.
-            // 'meshzerod radio cap|bluetooth' picks the radio: acted on when
+            // 'meshzerod radio cap|bluetooth|wifi' picks the radio: acted on when
             // the setting changes, not for as long as it differs.
-            const bool on_file = read_radio_external();
+            const RadioSource on_file = read_radio_source();
             if (on_file != source_on_file_) {
                 source_on_file_ = on_file;
                 set_radio_source(on_file);
@@ -1871,7 +1976,11 @@ void Proxy::run()
             last_radio_watch_ms_ = now;
             watch_radio(false);
         }
-        if (!external_ && upstream_fd_ < 0 && now >= next_connect_ms_) {
+        // A radio on the network may not be there at all: no waiting minutes for it.
+        if (net_radio_ && upstream_fd_ >= 0 && upstream_connecting_ && now - upstream_since_ms_ > 10000) {
+            upstream_close("no answer");
+        }
+        if (!external_ && !(net_radio_ && net_addr_.empty()) && upstream_fd_ < 0 && now >= next_connect_ms_) {
             upstream_connect();
             if (upstream_fd_ < 0) next_connect_ms_ = now + kReconnectMs;
         }
@@ -1942,7 +2051,14 @@ void Proxy::run()
                     } else {
                         upstream_connecting_ = false;
                         last_heartbeat_ms_   = now_ms();
-                        logf("connected to radio daemon");
+                        if (net_radio_) {
+                            net_up_ms_ = now_ms();
+                            net_why_.clear();
+                            ext_dirty_ = true;
+                            logf("connected to the radio at %s", net_addr_.c_str());
+                        } else {
+                            logf("connected to radio daemon");
+                        }
                         start_sync();
                     }
                 }
@@ -2011,7 +2127,7 @@ void usage()
             "                                  let phones use the radio over Bluetooth (early access);\n"
             "                                  pair lets a new phone pair for two minutes, forget drops\n"
             "                                  the pairing with every phone\n"
-            "  meshzerod radio cap|bluetooth|status\n"
+            "  meshzerod radio cap|bluetooth|wifi [ADDRESS]|status\n"
             "                                  use the LoRa cap, or a Meshtastic radio picked in the app\n"
             "                                  that is reached over Bluetooth\n"
             "  meshzerod doctor                check that everything the radio needs is present\n\n"
@@ -2112,24 +2228,50 @@ int main(int argc, char** argv)
         }
         if (cmd == "radio") {
             const std::string action = i < argc ? argv[i] : "status";
-            if (!BleRadio::supported()) {
-                printf("Radio: the LoRa cap (no Bluetooth in this build)\n");
-                return action == "status" || action == "cap" ? 0 : 1;
+            const std::string where  = i + 1 < argc ? argv[i + 1] : "";
+            if (action == "bluetooth" && !BleRadio::supported()) {
+                fprintf(stderr, "this build has no Bluetooth\n");
+                return 1;
             }
-            if (action == "cap" || action == "bluetooth") mkdir(history_dir().c_str(), 0755);
-            if ((action == "cap" || action == "bluetooth") && !write_radio_external(action == "bluetooth")) {
-                fprintf(stderr, "cannot write %s: %s\nRun it as the service user: sudo -u meshzero meshzerod radio %s\n",
-                        radio_source_path().c_str(), strerror(errno), action.c_str());
+            std::string host;
+            uint16_t port = 0;
+            if (action == "wifi" && !where.empty() && !parse_net_radio(where, host, port)) {
+                fprintf(stderr, "not an address: %s (an IPv4 address, with :port when it is not %u)\n", where.c_str(),
+                        kNetRadioPort);
+                return 1;
+            }
+            const bool set = action == "cap" || action == "bluetooth" || action == "wifi";
+            if (set) mkdir(history_dir().c_str(), 0755);
+            const RadioSource to = action == "bluetooth" ? RadioSource::Bluetooth
+                                   : action == "wifi"    ? RadioSource::Net
+                                                         : RadioSource::Cap;
+            // The address first: the service acts on the source when it changes.
+            if ((action == "wifi" && !where.empty() && !write_net_radio(where)) || (set && !write_radio_source(to))) {
+                fprintf(stderr, "cannot write the setting: %s\nRun it as the service user: sudo -u meshzero meshzerod radio %s\n",
+                        strerror(errno), action.c_str());
                 return 1;
             }
             std::string address, name;
             read_external_radio(address, name);
-            if (!read_radio_external()) {
-                printf("Radio: the LoRa cap\n");
-            } else if (address.empty()) {
-                printf("Radio: one on Bluetooth, none picked yet (Setup > Radio in the app)\n");
-            } else {
-                printf("Radio: %s (%s) over Bluetooth\n", name.empty() ? "unnamed" : name.c_str(), address.c_str());
+            const std::string net = read_net_radio();
+            switch (read_radio_source()) {
+                case RadioSource::Cap:
+                    printf("Radio: the LoRa cap\n");
+                    break;
+                case RadioSource::Bluetooth:
+                    if (address.empty()) {
+                        printf("Radio: one on Bluetooth, none picked yet (Setup > Radio in the app)\n");
+                    } else {
+                        printf("Radio: %s (%s) over Bluetooth\n", name.empty() ? "unnamed" : name.c_str(), address.c_str());
+                    }
+                    break;
+                case RadioSource::Net:
+                    if (net.empty()) {
+                        printf("Radio: one on the network, no address set (meshzerod radio wifi ADDRESS)\n");
+                    } else {
+                        printf("Radio: the one at %s on the network\n", net.c_str());
+                    }
+                    break;
             }
             return 0;
         }
