@@ -869,6 +869,15 @@ std::unique_ptr<Screen> page_device(App& app)
         kRestartNote);
 }
 
+// What to expect after the GPS is switched on. The radio starts searching as
+// soon as it starts, and saving restarts it; how long a fix takes is up to the
+// receiver and the sky.
+std::string gps_fix_note(const Mesh& mesh)
+{
+    if (mesh.background == 1) return "Acquiring a GPS fix in the background. It needs a view of the sky.";
+    return "Acquiring a GPS fix. Keep MeshZero open, with a view of the sky.";
+}
+
 std::unique_ptr<Screen> page_position(App& app)
 {
     auto cfg = std::make_shared<meshtastic_Config_PositionConfig>(app.mesh.config.position);
@@ -915,13 +924,11 @@ std::unique_ptr<Screen> page_position(App& app)
         f.back(), on_public, []() -> int64_t { return 300; }, []() { return std::string("5 min"); });
     f.back().about = "The least time between two smart broadcasts. On a public channel the firmware won't go below "
                      "5 minutes.";
-    // The radio firmware takes its first fix one interval after it starts,
-    // which, with running in the background off, is when MeshZero opens.
     f.push_back(MZ_INT("GPS update interval", gps_update_interval, 0, kMaxInterval, "s", ""));
     f.back().value_text = [](int64_t v) { return std::string(v >= kMaxInterval ? "at boot only" : ""); };
     f.back().help_text  = [m]() {
         return std::string("0 = default (") + (router_role(m->config.device.role) ? "24 h" : "2 min") +
-               "). First fix after opening waits this long";
+               ")";
     };
     f.back().about = "How often the GPS takes a new fix. Shorter keeps your position fresher but uses more power.";
     f.push_back(f_header("Fixed position"));
@@ -957,9 +964,15 @@ std::unique_ptr<Screen> page_position(App& app)
         ""));
     f.back().about = "Removes the fixed position and turns Use fixed position off, right away. Your position then "
                      "comes from the GPS, if it's on.";
+    auto gps_turned_on = std::make_shared<bool>(false);
     return make_editor(
         app, "Position & GPS", std::move(f),
-        [&app, cfg, primary, primary_changed]() {
+        [&app, cfg, primary, primary_changed, gps_turned_on]() {
+            const auto& old = app.mesh.config.position;
+            const auto on   = [](const meshtastic_Config_PositionConfig& p) {
+                return p.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED && !p.fixed_position;
+            };
+            *gps_turned_on             = on(*cfg) && !on(old);
             meshtastic_Config c        = meshtastic_Config_init_zero;
             c.which_payload_variant    = meshtastic_Config_position_tag;
             c.payload_variant.position = *cfg;
@@ -973,7 +986,10 @@ std::unique_ptr<Screen> page_position(App& app)
             }
             app.mesh.commit_edit();
         },
-        kRestartNote);
+        kRestartNote,
+        [&app, gps_turned_on]() {
+            if (*gps_turned_on) app.push(make_confirm(app, "GPS on", gps_fix_note(app.mesh), {"OK"}, nullptr));
+        });
 }
 
 std::unique_ptr<Screen> page_power(App& app)

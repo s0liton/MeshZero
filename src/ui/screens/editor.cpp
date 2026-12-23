@@ -94,9 +94,10 @@ constexpr int kHelpH = kContentH - 7 * ui::kRowH;
 
 class EditorScreen : public Screen {
 public:
-    EditorScreen(App& a, std::string title, std::vector<Field> fields, std::function<void()> save, std::string saved_note)
+    EditorScreen(App& a, std::string title, std::vector<Field> fields, std::function<void()> save, std::string saved_note,
+                 std::function<void()> after_save)
         : Screen(a), title_(std::move(title)), fields_(std::move(fields)), save_(std::move(save)),
-          saved_note_(std::move(saved_note))
+          saved_note_(std::move(saved_note)), after_save_(std::move(after_save))
     {
         list_ = std::make_unique<ui::ListView>(root, 0, 0, kContentW, kContentH - kHelpH);
         lv_obj_t* line = ui::box(root);
@@ -391,13 +392,16 @@ private:
         if (save_) save_();
         dirty_ = false;
         app.toast(saved_note_.empty() ? "Saved" : saved_note_);
+        const auto after = after_save_;
         app.pop();
+        if (after) after();
     }
 
     std::string title_;
     std::vector<Field> fields_;
     std::function<void()> save_;
     std::string saved_note_;
+    std::function<void()> after_save_;
     std::unique_ptr<ui::ListView> list_;
     lv_obj_t* help_ = nullptr;
     bool dirty_     = false;
@@ -406,9 +410,11 @@ private:
 }  // namespace
 
 std::unique_ptr<Screen> make_editor(App& app, const std::string& title, std::vector<Field> fields,
-                                    std::function<void()> save, const std::string& saved_note)
+                                    std::function<void()> save, const std::string& saved_note,
+                                    std::function<void()> after_save)
 {
-    return std::make_unique<EditorScreen>(app, title, std::move(fields), std::move(save), saved_note);
+    return std::make_unique<EditorScreen>(app, title, std::move(fields), std::move(save), saved_note,
+                                          std::move(after_save));
 }
 
 }  // namespace mz

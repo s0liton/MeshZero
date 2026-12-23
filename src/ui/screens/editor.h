@@ -73,8 +73,10 @@ Field f_action(const std::string& label, std::function<void()> run, const std::s
                bool marks_dirty = false);
 
 // `save` is called once when the user confirms; it should send the working copy.
+// `after_save` runs once the editor has closed, for a page to show next.
 std::unique_ptr<Screen> make_editor(App& app, const std::string& title, std::vector<Field> fields,
-                                    std::function<void()> save, const std::string& saved_note = "");
+                                    std::function<void()> save, const std::string& saved_note = "",
+                                    std::function<void()> after_save = nullptr);
 
 // Binds a field to a member of a shared working copy named `cfg`.
 #define MZ_BOOL(label, member, help) \
