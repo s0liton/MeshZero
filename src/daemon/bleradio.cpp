@@ -240,7 +240,10 @@ struct BleRadio::Impl {
     // reached by anything else.
     void hang_up()
     {
-        if (!bus || path.empty()) return;
+        if (!bus || path.empty()) {
+            busy = sd_bus_slot_unref(busy);
+            return;
+        }
         if (busy && pairing_call) call(path, kDevice, "CancelPairing", on_ignored_reply);
         if (busy || connected) call(path, kDevice, "Disconnect", on_ignored_reply);
         // Its answer is of no interest any more.
@@ -345,6 +348,8 @@ struct BleRadio::Impl {
         if (!self->discovering && (self->scanning || self->state == State::Searching)) {
             self->set_why(std::string("cannot look for radios: ") + (e->message ? e->message : "unknown error"));
         }
+        // What is wanted may have changed while the answer was on its way.
+        if (self->discovering) self->apply_discovery();
         return 0;
     }
     static int on_discovery_stopped(sd_bus_message*, void* ud, sd_bus_error*)
@@ -352,6 +357,7 @@ struct BleRadio::Impl {
         Impl* self           = static_cast<Impl*>(ud);
         self->discovery_busy = false;
         self->discovering    = false;
+        self->apply_discovery();
         return 0;
     }
 
@@ -492,7 +498,8 @@ struct BleRadio::Impl {
             return;
         }
         if (!paired) {
-            if (now < retry_ms) return;
+            // A pairing the radio started is waiting for its code.
+            if (code_request || now < retry_ms) return;
             set_state(State::Pairing);
             pairing_call = true;
             if (call(path, kDevice, "Pair", on_paired, kPairTimeoutUs, &busy) < 0) busy = nullptr;
@@ -543,17 +550,21 @@ struct BleRadio::Impl {
     {
         Impl* self = static_cast<Impl*>(ud);
         self->busy = sd_bus_slot_unref(self->busy);
-        self->drop_code_request(false);
         const sd_bus_error* e = sd_bus_message_get_error(m);
-        self->retry_ms        = now_ms() + kRetryMs;
-        self->look_ms         = 0;
+        // The radio asked for it first: that pairing is the one to wait for,
+        // and the code it asked for is still to be typed.
+        if (e && error_is(e, "org.bluez.Error.InProgress")) {
+            self->retry_ms = now_ms() + kRetryMs;
+            return 0;
+        }
+        self->drop_code_request(false);
+        self->retry_ms = now_ms() + kRetryMs;
+        self->look_ms  = 0;
         if (!e || error_is(e, "org.bluez.Error.AlreadyExists")) {
             self->retry_ms = 0;
             if (self->state == State::NeedsCode) self->set_state(State::Pairing);
             return 0;
         }
-        // The radio asked for it first: that pairing is the one to wait for.
-        if (error_is(e, "org.bluez.Error.InProgress")) return 0;
         std::string reason;
         if (error_is(e, "org.bluez.Error.AuthenticationFailed")) {
             reason = "the code was not accepted";
@@ -712,8 +723,13 @@ struct BleRadio::Impl {
         // KeyboardDisplay: this side can type the code a radio shows.
         sd_bus_call_method_async(bus, nullptr, kBluez, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent",
                                  on_ignored_reply, this, "os", kAgentPath, "KeyboardDisplay");
-        // Also for a pairing the radio asks for by itself, right after
-        // connecting, which goes to the default agent and no other.
+        if (wanted) request_default_agent();
+    }
+    // For a pairing the radio asks for by itself, right after connecting,
+    // which goes to the default agent and no other. Only while this radio is
+    // in use: a mere search must not take it from phones pairing with the cap.
+    void request_default_agent()
+    {
         sd_bus_call_method_async(bus, nullptr, kBluez, "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent",
                                  on_ignored_reply, this, "o", kAgentPath);
     }
@@ -934,6 +950,7 @@ void BleRadio::set_wanted(bool wanted)
         s.why.clear();
         s.set_state(State::Off);
     }
+    if (wanted && s.bus) s.request_default_agent();
     if (s.bus) s.step();
 }
 

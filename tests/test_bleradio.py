@@ -87,6 +87,9 @@ class World:
     def __init__(self, bus):
         self.bus = bus
         self.agent = None        # (bus name, path) of the pairing agent
+        self.default = None      # bus name of whoever asked to be the default agent
+        self.asks_first = False  # the radio asks for a code by itself, right after connecting
+        self.asking = None       # that request, while it waits for the code
         self.filter = {}
         self.discovering = False
         self.visible = False     # the radio has been heard
@@ -124,6 +127,17 @@ class World:
         for c in self.chars:
             self.bus.export(DEVICE + c.suffix, c)
         self.device.set(ServicesResolved=True)
+        if self.asks_first and not self.device.paired and self.default and self.agent:
+            self.asking = asyncio.ensure_future(self.ask_first())
+
+    async def ask_first(self):
+        # A pairing the radio starts goes to the default agent.
+        reply = await self.bus.call(Message(destination=self.default, path=self.agent[1],
+                                            interface="org.bluez.Agent1", member="RequestPasskey",
+                                            signature="o", body=[DEVICE]))
+        self.asking = None
+        if reply.message_type != MessageType.ERROR and reply.body[0] == CODE:
+            self.device.set(Paired=True)
 
     async def pump(self, reader, writer):
         while True:
@@ -249,6 +263,8 @@ class Device(ServiceInterface):
         # The radio shows a code, which the other side has to type.
         if self.paired:
             raise DBusError("org.bluez.Error.AlreadyExists", "Already paired")
+        if self.world.asking:
+            raise DBusError("org.bluez.Error.InProgress", "In Progress")
         if not self.world.agent:
             raise DBusError("org.bluez.Error.AuthenticationFailed", "No agent")
         name, path = self.world.agent
@@ -437,6 +453,8 @@ async def run(state):
     def on_message(msg):
         if msg.message_type == MessageType.METHOD_CALL and msg.member == "RegisterAgent":
             world.agent = (msg.sender, msg.body[0])
+        if msg.message_type == MessageType.METHOD_CALL and msg.member == "RequestDefaultAgent":
+            world.default = msg.sender
         return None
 
     bus.add_message_handler(on_message)
@@ -461,6 +479,7 @@ async def run(state):
         check(world.filter.get("UUIDs") == [SERVICE] and world.filter.get("Transport") == "le",
               "having asked for Meshtastic radios only")
         check(any(f == [ADDRESS, "-61", "0", NAME] for f in app.found), "with its name and signal, not paired")
+        check(world.default is None, "without taking pairing from phones while only looking")
 
         ok = await app.do(["extpick=%s|%s" % (ADDRESS, NAME), "extscan=0", "src=ble"],
                           lambda: app.control.get("src") == "ble" and app.control.get("extstate") == "code")
@@ -571,6 +590,18 @@ async def run(state):
         removed = world.removed
         ok = await app.do(["extforget"], lambda: app.control.get("extaddr") == "" and world.removed > removed)
         check(ok, "until it is forgotten")
+
+        # A radio that asks for its code by itself, before this side asks to pair.
+        world.asks_first = True
+        ok = await app.do(["extscan=1"], lambda: any(f[0] == ADDRESS for f in app.found))
+        ok = ok and await app.do(["extpick=%s|%s" % (ADDRESS, NAME), "extscan=0"],
+                                 lambda: app.control.get("extstate") == "code" and world.asking is not None)
+        check(ok, "a radio that asks for its code first has it asked for")
+        await asyncio.sleep(7.0)
+        check(app.control.get("extstate") == "code" and world.asking is not None,
+              "and the question stays while the code is read off the radio")
+        ok = await app.do(["extcode=%06d" % CODE], lambda: app.control.get("extstate") == "ready")
+        check(ok and world.device.paired, "the code typed then pairs")
     finally:
         if cap:
             cap.terminate()
