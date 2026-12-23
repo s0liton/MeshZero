@@ -249,7 +249,8 @@ void Keypad::handle(uint16_t code, int32_t value, std::deque<Key>& out)
         default:
             if (const char l = letter(code)) {
                 key.k  = K::Char;
-                key.ch = static_cast<uint8_t>((shift != caps_) ? l - 'a' + 'A' : l);
+                key.ch   = static_cast<uint8_t>((shift != caps_) ? l - 'a' + 'A' : l);
+                key.caps = caps_;
                 break;
             }
             for (const auto& p : kPlain) {

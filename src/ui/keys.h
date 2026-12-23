@@ -18,6 +18,7 @@ struct Key {
     bool repeat = false;   // the key is still down: a repeat of an earlier press
     bool held   = false;   // a repeat made here for a held arrow key, see Keypad
     bool release = false;  // the key was let go; only reported for Esc, which is held to exit
+    bool caps    = false;  // a letter whose case Caps Lock turned
 
     bool is_char(char c) const { return k == K::Char && !ctrl && ch == static_cast<uint32_t>(c); }
 };

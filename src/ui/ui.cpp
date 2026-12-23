@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "ui/ui.h"
 
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <unordered_map>
@@ -488,7 +489,18 @@ void ListView::apply(size_t i)
 void ListView::set_items(const std::vector<ListItem>& items)
 {
     const bool resize = items.size() != items_.size();
-    items_            = items;
+    // Rows that come and go above the highlighted one would move the
+    // highlight onto another row: it follows the row it was on instead.
+    if (resize && selected_ >= 0 && selected_ < static_cast<int>(items_.size())) {
+        const ListItem& was = items_[static_cast<size_t>(selected_)];
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (items[i].text == was.text && items[i].prefix == was.prefix) {
+                selected_ = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    items_ = items;
     if (resize) rebuild();
     if (selected_ >= static_cast<int>(items_.size())) selected_ = static_cast<int>(items_.size()) - 1;
     if (selected_ < 0) selected_ = 0;
@@ -684,7 +696,11 @@ bool TextField::compose(const Key& key)
 {
     if (key.k == K::Char) {
         if (key.ctrl || key.ch >= 0x80 || !hangul_mode() || has_accept_) return false;
-        apply(composer_.feed(static_cast<char>(key.ch)));
+        // Only Shift picks the doubled letters (R is ㄲ, not ㄱ): Caps Lock
+        // is no part of Korean typing.
+        char c = static_cast<char>(key.ch);
+        if (key.caps && isalpha(static_cast<unsigned char>(c))) c = static_cast<char>(c ^ 0x20);
+        apply(composer_.feed(c));
         return true;
     }
     if (key.k == K::Backspace && composer_.composing()) {

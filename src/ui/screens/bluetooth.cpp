@@ -120,7 +120,9 @@ public:
             // The one Bluetooth adapter is busy with the radio.
             const bool bt = mesh.bluetooth >= 0 && !mesh.external_radio();
             if (bt) options.push_back("Bluetooth (early access)");
-            app.push(make_picker(app, "App connection", options, mesh.app_connection(), [m, a, bt](int choice) {
+            // Bluetooth may be the setting while it is not offered.
+            const int current = mesh.app_connection() < static_cast<int>(options.size()) ? mesh.app_connection() : -1;
+            app.push(make_picker(app, "App connection", options, current, [m, a, bt](int choice) {
                 if (choice < 0 || choice > (bt ? 2 : 1)) return;
                 m->set_app_connection(choice);
                 if (choice == Mesh::kAppBluetooth) a->toast("Use Pair a new phone to let a phone in");

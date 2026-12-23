@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /*
  * ASCII and the UI symbols come from LVGL's pre-rendered Montserrat. Anything
@@ -17,23 +21,26 @@ static lv_font_t g_main;
 static lv_font_t g_small;
 static bool g_ready = false;
 
+/*
+ * Mapped rather than read: only the parts of a face that are drawn are ever
+ * loaded, so the 2.3 MB of Hangul costs next to nothing until Korean shows up,
+ * and the pages can be dropped again under memory pressure.
+ */
 static void* read_file(const char* path, size_t* size)
 {
-    FILE* f = fopen(path, "rb");
-    if (!f) return NULL;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
     void* data = NULL;
-    if (fseek(f, 0, SEEK_END) == 0) {
-        const long len = ftell(f);
-        if (len > 0 && fseek(f, 0, SEEK_SET) == 0) {
-            data = malloc((size_t)len);
-            if (data && fread(data, 1, (size_t)len, f) != (size_t)len) {
-                free(data);
-                data = NULL;
-            }
-            *size = (size_t)len;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size > 0) {
+        data = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (data == MAP_FAILED) {
+            data = NULL;
+        } else {
+            *size = (size_t)st.st_size;
         }
     }
-    fclose(f);
+    close(fd);
     return data;
 }
 
@@ -88,7 +95,7 @@ static void init(void)
 {
     if (g_ready) return;
     g_ready = true;
-    /* The buffers back the fonts for the life of the process. */
+    /* The mappings back the fonts for the life of the process. */
     face_t faces[] = {
         {NULL, 0, 0}, /* Montserrat */
         {NULL, 0, 0}, /* DejaVu Sans */

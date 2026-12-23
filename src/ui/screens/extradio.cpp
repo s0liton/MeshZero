@@ -55,6 +55,10 @@ public:
             next_scan_ = now + kRescanMs;
             mesh.scan_radios(true);
         }
+        // The list comes in a new order as radios come and go: the highlight
+        // stays on the radio, not on the row.
+        const size_t was = static_cast<size_t>(list_->selected());
+        const std::string keep = was < devs_.size() ? devs_[was].address : std::string();
         std::vector<ui::ListItem> items;
         devs_.clear();
         for (const auto& d : mesh.ext_devs) {
@@ -81,6 +85,12 @@ public:
             lv_obj_remove_flag(list_->obj(), LV_OBJ_FLAG_HIDDEN);
         }
         list_->set_items(items);
+        for (size_t i = 0; i < devs_.size() && !keep.empty(); ++i) {
+            if (devs_[i].address == keep) {
+                if (static_cast<int>(i) != list_->selected()) list_->select(static_cast<int>(i));
+                break;
+            }
+        }
     }
 
     bool on_key(const Key& key) override
