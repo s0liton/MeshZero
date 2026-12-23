@@ -56,6 +56,7 @@ class World:
         self.default = None      # bus name of whoever asked to be the default agent
         self.asks_first = False  # the radio asks for a code by itself, right after connecting
         self.asking = None       # that request, while it waits for the code
+        self.early = False       # it asks while the link is not listed as up yet
         self.filter = {}
         self.discovering = False
         self.visible = False     # the radio has been heard
@@ -95,6 +96,15 @@ class World:
         self.device.set(ServicesResolved=True)
         if self.asks_first and not self.device.paired and self.default and self.agent:
             self.asking = asyncio.ensure_future(self.ask_first())
+
+    async def ask_early(self):
+        reply = await self.bus.call(Message(destination=self.default, path=self.agent[1],
+                                            interface="org.bluez.Agent1", member="RequestPasskey",
+                                            signature="o", body=[DEVICE]))
+        if reply.message_type != MessageType.ERROR and reply.body[0] == CODE:
+            self.device.set(Paired=True)
+            await self.connect()
+        self.asking = None
 
     async def ask_first(self):
         # A pairing the radio starts goes to the default agent.
@@ -216,6 +226,13 @@ class Device(ServiceInterface):
 
     @method()
     async def Connect(self):
+        w = self.world
+        if w.early and not self.paired and w.default and w.agent:
+            # The link is not listed as up until the code is in, and connecting
+            # meanwhile is refused as being in progress.
+            if w.asking is None:
+                w.asking = asyncio.ensure_future(w.ask_early())
+            raise DBusError("org.bluez.Error.InProgress", "In Progress")
         if not self.connected:
             await self.world.connect()
 
@@ -445,6 +462,23 @@ async def run(state):
         await asyncio.sleep(7.0)
         check(app.control.get("extstate") == "code" and world.asking is not None,
               "and the question stays while the code is read off the radio")
+        ok = await app.do(["extcode=%06d" % CODE], lambda: app.control.get("extstate") == "ready")
+        check(ok and world.device.paired, "the code typed then pairs")
+
+        # One that asks while the link is not even listed as up yet.
+        world.asks_first = False
+        world.early = True
+        removed = world.removed
+        ok = await app.do(["extforget"], lambda: app.control.get("extaddr") == "" and world.removed > removed)
+        ok = ok and await app.do(["extscan=1"], lambda: any(f[0] == ADDRESS for f in app.found))
+        ok = ok and await app.do(["extpick=%s|%s" % (ADDRESS, NAME), "extscan=0"],
+                                 lambda: app.control.get("extstate") == "code")
+        check(ok, "a radio that asks for its code before its link is listed has it asked for")
+        steady = True
+        for _ in range(35):
+            await asyncio.sleep(0.2)
+            steady = steady and app.control.get("extstate") == "code"
+        check(steady, "and the question is not taken away while the link settles")
         ok = await app.do(["extcode=%06d" % CODE], lambda: app.control.get("extstate") == "ready")
         check(ok and world.device.paired, "the code typed then pairs")
     finally:

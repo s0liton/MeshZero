@@ -566,6 +566,8 @@ private:
     uint64_t upstream_since_ms_ = 0;     // when the link now being made was started
     bool ext_up_              = false;  // the link to it was working when last looked at
     bool ext_dirty_           = false;  // something about it changed since then
+    BleRadio::State ext_logged_state_ = BleRadio::State::Off;  // what the log last said about it
+    std::string ext_logged_why_;
     std::string ext_addr_;              // which radio, by its Bluetooth address
     std::string ext_name_;
     uint64_t ext_retry_ms_    = 0;
@@ -1264,6 +1266,13 @@ void Proxy::watch_external(bool wanted)
 void Proxy::external_changed()
 {
     ext_dirty_    = false;
+    // Each step of the link to it, for finding out where one goes wrong.
+    if (ext_.running() && (ext_.state() != ext_logged_state_ || ext_.why() != ext_logged_why_)) {
+        ext_logged_state_ = ext_.state();
+        ext_logged_why_   = ext_.why();
+        logf("radio on Bluetooth: %s%s%s", ble_radio_state_name(ext_logged_state_), ext_logged_why_.empty() ? "" : ": ",
+             ext_logged_why_.c_str());
+    }
     const bool up = external_ && ext_.ready();
     if (up && !ext_up_) {
         ext_up_            = true;

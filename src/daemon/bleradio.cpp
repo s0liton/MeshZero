@@ -484,6 +484,11 @@ struct BleRadio::Impl {
         }
         apply_discovery();
         if (state == State::Ready || busy || held) return;
+        // A code is being typed: what the Bluetooth daemon lists may still
+        // say the link is not quite up, but taking the state back to
+        // connecting would close the question while it is still open. If
+        // the link really ends, lost() calls the pairing off.
+        if (code_request) return;
         if (!known) {
             set_state(State::Searching);
             return;
@@ -498,8 +503,7 @@ struct BleRadio::Impl {
             return;
         }
         if (!paired) {
-            // A pairing the radio started is waiting for its code.
-            if (code_request || now < retry_ms) return;
+            if (now < retry_ms) return;
             set_state(State::Pairing);
             pairing_call = true;
             if (call(path, kDevice, "Pair", on_paired, kPairTimeoutUs, &busy) < 0) busy = nullptr;
@@ -611,6 +615,7 @@ struct BleRadio::Impl {
         const int r        = sd_bus_message_read(m, "o", &device);
         if (r < 0) return r;
         if (!self->pairing_with(device)) return sd_bus_error_set(error, "org.bluez.Error.Rejected", "Not pairing now");
+        if (self->code_request) self->set_why("asked for a code again");
         self->drop_code_request(true);
         self->code_request = sd_bus_message_ref(m);
         self->code_is_text = strcmp(sd_bus_message_get_member(m), "RequestPinCode") == 0;
@@ -649,6 +654,7 @@ struct BleRadio::Impl {
     static int on_agent_cancel(sd_bus_message* m, void* ud, sd_bus_error*)
     {
         Impl* self = static_cast<Impl*>(ud);
+        if (self->code_request) self->set_why("the Bluetooth service called the code off");
         self->drop_code_request(false);
         if (self->state == State::NeedsCode) self->set_state(State::Pairing);
         return sd_bus_reply_method_return(m, "");
@@ -681,6 +687,13 @@ struct BleRadio::Impl {
                 self->io_failures = 0;
                 self->state       = State::Connecting;
                 self->lost("the radio went out of reach");
+            } else if (gone && self->code_request) {
+                // The code would be for a link that is no more.
+                self->drop_code_request(true);
+                self->why   = "the link ended while pairing";
+                self->state = State::Connecting;
+                self->look_ms = 0;
+                self->changed();
             } else if (now_ms() >= self->retry_ms) {
                 self->look_ms = 0;
             }
