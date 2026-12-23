@@ -17,6 +17,8 @@ size_t g_accent                 = kDefaultAccent;
 bool g_appearance_loaded        = false;
 bool g_imperial                 = false;
 Sounds g_sounds                 = Sounds::All;
+bool g_korean_keyboard          = false;
+bool g_hangul_mode              = false;
 
 std::string appearance_file()
 {
@@ -43,6 +45,7 @@ void load_appearance()
     while (in >> key >> value) {
         if (key == "units") g_imperial = value == "imperial";
         if (key == "sounds") g_sounds = value == "off" ? Sounds::Off : value == "direct" ? Sounds::Direct : Sounds::All;
+        if (key == "keyboard") g_korean_keyboard = value == "korean";
         if (key != "accent") continue;
         for (size_t i = 0; i < accents().size(); ++i) {
             if (value == accents()[i].name) g_accent = i;
@@ -56,7 +59,8 @@ void save_appearance()
     std::ofstream out(appearance_file() + ".tmp", std::ios::trunc);
     if (!out) return;
     out << "accent " << accents()[g_accent].name << '\n' << "units " << (g_imperial ? "imperial" : "metric") << '\n'
-        << "sounds " << (g_sounds == Sounds::Off ? "off" : g_sounds == Sounds::Direct ? "direct" : "all") << '\n';
+        << "sounds " << (g_sounds == Sounds::Off ? "off" : g_sounds == Sounds::Direct ? "direct" : "all") << '\n'
+        << "keyboard " << (g_korean_keyboard ? "korean" : "english") << '\n';
     out.close();
     rename((appearance_file() + ".tmp").c_str(), appearance_file().c_str());
 }
@@ -99,6 +103,30 @@ void set_sounds(Sounds mode)
     load_appearance();
     g_sounds = mode;
     save_appearance();
+}
+
+bool korean_keyboard()
+{
+    load_appearance();
+    return g_korean_keyboard;
+}
+
+void set_korean_keyboard(bool on)
+{
+    load_appearance();
+    g_korean_keyboard = on;
+    if (!on) g_hangul_mode = false;
+    save_appearance();
+}
+
+bool hangul_mode()
+{
+    return g_hangul_mode;
+}
+
+void toggle_hangul_mode()
+{
+    if (korean_keyboard()) g_hangul_mode = !g_hangul_mode;
 }
 
 const char* sounds_name(Sounds mode)
@@ -291,6 +319,9 @@ constexpr Replacement kReplacements[] = {
 // each code point is looked up once.
 bool font_has(uint32_t cp)
 {
+    // The Hangul font has every syllable or is missing, and there are more
+    // syllables than the table below holds, so one of them answers for all.
+    if (cp >= 0xAC00 && cp <= 0xD7A3) cp = 0xAC00;
     static std::unordered_map<uint32_t, bool> known;
     const auto it = known.find(cp);
     if (it != known.end()) return it->second;
@@ -567,11 +598,101 @@ TextField::TextField(lv_obj_t* parent, int x, int y, int w, const std::string& p
     lv_obj_add_state(ta_, LV_STATE_FOCUSED);
     lv_obj_remove_flag(ta_, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_scrollbar_mode(ta_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_t* shown = lv_textarea_get_label(ta_);
+    lv_obj_set_style_bg_color(shown, c_select(), LV_PART_SELECTED);
+    lv_obj_set_style_bg_opa(shown, LV_OPA_COVER, LV_PART_SELECTED);
+    lv_obj_set_style_text_color(shown, c_text(), LV_PART_SELECTED);
+    refresh_tag();
 }
 
 void TextField::set_accept(const char* chars)
 {
     lv_textarea_set_accepted_chars(ta_, chars);
+    has_accept_ = true;
+    end_composition();
+    refresh_tag();
+}
+
+// The label at the right edge. Without Korean typing it is not there at all.
+void TextField::refresh_tag()
+{
+    if (!korean_keyboard() || has_accept_) {
+        if (tag_) {
+            lv_obj_delete(tag_);
+            tag_ = nullptr;
+            lv_obj_set_style_pad_right(ta_, 4, 0);
+        }
+        return;
+    }
+    const bool korean = hangul_mode();
+    if (!tag_) {
+        tag_ = label(ta_, "", c_dim());
+        lv_obj_add_flag(tag_, LV_OBJ_FLAG_FLOATING);
+        lv_obj_align(tag_, LV_ALIGN_RIGHT_MID, -4, 0);
+        lv_obj_set_style_pad_right(ta_, 4 + 22, 0);
+    }
+    mz::ui::set_text(tag_, korean ? "\xED\x95\x9C" : "EN");  // 한
+    lv_obj_set_style_text_color(tag_, korean ? c_accent() : c_dim(), 0);
+    lv_obj_align(tag_, LV_ALIGN_RIGHT_MID, -4, 0);
+}
+
+void TextField::show_preedit()
+{
+    lv_obj_t* shown = lv_textarea_get_label(ta_);
+    if (preedit_chars_ == 0) {
+        lv_label_set_text_selection_start(shown, LV_DRAW_LABEL_NO_TXT_SEL);
+        lv_label_set_text_selection_end(shown, LV_DRAW_LABEL_NO_TXT_SEL);
+        return;
+    }
+    const uint32_t cursor = lv_textarea_get_cursor_pos(ta_);
+    lv_label_set_text_selection_start(shown, cursor - static_cast<uint32_t>(preedit_chars_));
+    lv_label_set_text_selection_end(shown, cursor);
+}
+
+// The syllable stays as text; it only stops being replaced.
+void TextField::end_composition()
+{
+    if (!composer_.composing() && preedit_chars_ == 0) return;
+    composer_.reset();
+    preedit_chars_ = 0;
+    preedit_bytes_ = 0;
+    show_preedit();
+}
+
+void TextField::apply(const HangulComposer::Result& r)
+{
+    const size_t now = strlen(lv_textarea_get_text(ta_));
+    if (now - preedit_bytes_ + r.commit.size() + r.preedit.size() > max_bytes_) {
+        // Would not fit: keep what is there, and the composer as it was.
+        composer_.undo();
+        return;
+    }
+    for (size_t i = 0; i < preedit_chars_; ++i) lv_textarea_delete_char(ta_);
+    const std::string add = r.commit + r.preedit;
+    if (!add.empty()) lv_textarea_add_text(ta_, add.c_str());
+    preedit_chars_ = 0;
+    for (const char c : r.preedit) {
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++preedit_chars_;
+    }
+    preedit_bytes_ = r.preedit.size();
+    // Adding text clears the highlight, so it is set last.
+    show_preedit();
+}
+
+// True when the key is one that Korean typing takes.
+bool TextField::compose(const Key& key)
+{
+    if (key.k == K::Char) {
+        if (key.ctrl || key.ch >= 0x80 || !hangul_mode() || has_accept_) return false;
+        apply(composer_.feed(static_cast<char>(key.ch)));
+        return true;
+    }
+    if (key.k == K::Backspace && composer_.composing()) {
+        HangulComposer::Result r;
+        if (composer_.backspace(r)) apply(r);
+        return true;
+    }
+    return false;
 }
 
 std::string TextField::text() const
@@ -581,12 +702,14 @@ std::string TextField::text() const
 
 void TextField::set_text(const std::string& text)
 {
+    end_composition();
     lv_textarea_set_text(ta_, text.c_str());
     lv_textarea_set_cursor_pos(ta_, LV_TEXTAREA_CURSOR_LAST);
 }
 
 bool TextField::insert(const std::string& text)
 {
+    end_composition();
     if (strlen(lv_textarea_get_text(ta_)) + text.size() > max_bytes_) return false;
     lv_textarea_add_text(ta_, text.c_str());
     return true;
@@ -594,6 +717,17 @@ bool TextField::insert(const std::string& text)
 
 bool TextField::handle_key(const Key& key)
 {
+    const bool toggle = key.k == K::Lang || (key.k == K::Char && key.ctrl && key.ch == ' ');
+    if (toggle && korean_keyboard()) {
+        end_composition();
+        toggle_hangul_mode();
+        refresh_tag();
+        return true;
+    }
+    refresh_tag();
+    if (compose(key)) return true;
+    // Any other key ends the syllable, and is handled as usual.
+    end_composition();
     switch (key.k) {
         case K::Char: {
             if (key.ctrl) return false;

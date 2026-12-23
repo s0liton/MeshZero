@@ -274,6 +274,7 @@ const char* const kHelp =
     "Enter: open, edit, send\n"
     "Esc: back. Hold it for 2 seconds to exit\n"
     "Tab: next page\n"
+    "Ctrl+Space: while writing, switch between English and Korean, when Keyboard in Setup has Korean\n"
     "?: in Setup, explain the highlighted setting\n"
     "Settings: Esc asks to save\n\n"
     "MESSAGES\n"

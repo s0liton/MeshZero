@@ -8,7 +8,8 @@
 
 namespace mz {
 
-enum class K { None, Char, Enter, Esc, Backspace, Delete, Up, Down, Left, Right, Tab, Home, End, PageUp, PageDown };
+// Lang is the Hangul/English key of Korean keyboards.
+enum class K { None, Char, Enter, Esc, Backspace, Delete, Up, Down, Left, Right, Tab, Home, End, PageUp, PageDown, Lang };
 
 struct Key {
     K k         = K::None;
