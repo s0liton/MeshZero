@@ -538,6 +538,16 @@ struct BleRadio::Impl {
         const sd_bus_error* e = sd_bus_message_get_error(m);
         self->look_ms = 0;
         if (!e || error_is(e, "org.bluez.Error.AlreadyConnected")) return 0;
+        // The radio's entry was just removed, as when it was forgotten and
+        // picked again: it is looked for afresh, at once.
+        if (error_is(e, "org.freedesktop.DBus.Error.UnknownMethod") ||
+            error_is(e, "org.freedesktop.DBus.Error.UnknownObject")) {
+            self->known = false;
+            self->path.clear();
+            self->retry_ms = 0;
+            self->look_ms  = 0;
+            return 0;
+        }
         // The Bluetooth daemon connecting by itself at the same moment is no
         // failure; it only has to be left to it for a moment.
         if (error_is(e, "org.bluez.Error.InProgress")) {
