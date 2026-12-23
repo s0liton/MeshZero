@@ -11,7 +11,7 @@ No cap? No problem. MeshZero can now use a Meshtastic radio with Bluetooth of it
 
 **Changed**
 - **Phone pairing over Bluetooth is on request:** choose "Pair a new phone" in Setup > App connection to let a phone pair for two minutes. Until a phone is paired the device is not advertised at all. Pairing "Without a code" now pairs too; the phone only asks you to agree.
-- **Radio is the first row of Setup**, and Setup works with no radio connected, showing only what belongs to the app.
+- **Setup is tidier:** sections are Radio, Channels, This node, Modules, Connections (App connection, Run in background), MeshZero (sounds, keyboard, units, colour, compass, maps, updates, help) and Maintenance. Adding channels from a link, a QR code or a community setup is one row, Add channels. Setup works with no radio connected, showing only what belongs to the app.
 - **Fonts are mapped instead of loaded whole**, so the new Korean font only takes memory where it is drawn.
 
 **Fixed**

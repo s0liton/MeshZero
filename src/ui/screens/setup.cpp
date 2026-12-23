@@ -1898,6 +1898,9 @@ public:
                   "The radio's settings: modem preset, hop limit, power, frequency and more. The preset and frequency "
                   "must match the mesh you want to join.",
                   open(page_lora));
+        }
+        if (have) {
+            header("Channels");
             int enabled = 0;
             for (int i = 0; i < kMaxChannels; ++i) enabled += mesh.channel_enabled(i) ? 1 : 0;
             entry("Channels", std::to_string(enabled) + " of 8",
@@ -1908,21 +1911,26 @@ public:
                   "Shows a QR code with all your channels and LoRa settings, so another node can copy your setup by "
                   "scanning it.",
                   when_ready([a]() { a->push(make_qr(*a, "Share channels", channel_url(a->mesh, -1))); }));
-            entry("Add channels from URL", "",
-                  "Type in a meshtastic.org/e/# link to add its channels, or to switch to the setup it carries. You're "
-                  "asked before anything changes.",
-                  when_ready([a]() { add_from_link(a); }));
-            // Only on models that have a camera.
-            if (Camera::available()) {
-                entry("Scan channel QR code", "",
-                      "Scans a channel QR code with the camera to add its channels, or to switch to its setup. You're "
-                      "asked before anything changes.",
-                      when_ready([a]() { scan_channel_code(a); }));
-            }
-            entry("Community setups", "experimental",
-                  "Setups that local communities use instead of an official preset. Picking one shows what it holds and "
-                  "asks before anything changes.",
-                  when_ready([a]() { pick_community_setup(a); }));
+            entry("Add channels", "",
+                  "Adds channels, or switches to the setup they carry, from a meshtastic.org/e/# link, a channel QR "
+                  "code scanned with the camera, or a setup a local community uses instead of an official preset "
+                  "(experimental). You're asked before anything changes.",
+                  when_ready([a]() {
+                      // Only on models that have a camera.
+                      const bool camera = Camera::available();
+                      std::vector<std::string> ways = {"From a link"};
+                      if (camera) ways.push_back("Scan a QR code");
+                      ways.push_back("Community setups (experimental)");
+                      a->push(make_picker(*a, "Add channels", ways, -1, [a, camera](int i) {
+                          if (i == 0) {
+                              add_from_link(a);
+                          } else if (camera && i == 1) {
+                              scan_channel_code(a);
+                          } else if (i == (camera ? 2 : 1)) {
+                              pick_community_setup(a);
+                          }
+                      }));
+                  }));
         }
         if (have) {
             header("This node");
@@ -1943,24 +1951,6 @@ public:
                   open(page_network));
             entry("Security", "", "This node's public key, remote admin options and debug logging.", open(page_security));
         }
-        entry("Run in background", mesh.background == 1 ? "on" : "off",
-              "Keeps the radio on when MeshZero is closed, to receive messages and relay for the mesh. While it's "
-              "on, other LoRa apps can't use the cap.",
-              [a, m]() {
-                  if (m->background < 0) {
-                      a->toast("Radio offline", true);
-                      return;
-                  }
-                  a->push(make_confirm(*a, "Run in background",
-                                       "Keep the radio on when MeshZero is closed, to receive messages and relay for "
-                                       "the mesh. While it is on, other LoRa apps can't use the cap.",
-                                       {"Off", "On"}, [m](int c) { m->set_background(c == 1); }));
-              });
-        entry("App connection",
-              mesh.app_connection() == Mesh::kAppWifi ? "Wi-Fi" : mesh.app_connection() == Mesh::kAppBluetooth ? "Bluetooth" : "off",
-              "How other apps use this radio: over Wi-Fi, for MeshMonitor, the meshtastic command or a phone app on "
-              "your network, or over Bluetooth, for a phone app when there is no Wi-Fi to share. One at a time.",
-              [a]() { a->push(make_app_connection(*a)); });
         if (have) {
             header("Modules");
             entry("MQTT", mesh.modules.mqtt.enabled ? "on" : "off",
@@ -1979,7 +1969,26 @@ public:
             entry("Range test", mesh.modules.range_test.enabled ? "on" : "off",
                   "Sends numbered test messages to find out how far your radio reaches.", open(page_range_test));
         }
-        header("Notifications");
+        header("Connections");
+        entry("App connection",
+              mesh.app_connection() == Mesh::kAppWifi ? "Wi-Fi" : mesh.app_connection() == Mesh::kAppBluetooth ? "Bluetooth" : "off",
+              "How other apps use this radio: over Wi-Fi, for MeshMonitor, the meshtastic command or a phone app on "
+              "your network, or over Bluetooth, for a phone app when there is no Wi-Fi to share. One at a time.",
+              [a]() { a->push(make_app_connection(*a)); });
+        entry("Run in background", mesh.background == 1 ? "on" : "off",
+              "Keeps the radio on when MeshZero is closed, to receive messages and relay for the mesh. While it's "
+              "on, other LoRa apps can't use the cap.",
+              [a, m]() {
+                  if (m->background < 0) {
+                      a->toast("Radio offline", true);
+                      return;
+                  }
+                  a->push(make_confirm(*a, "Run in background",
+                                       "Keep the radio on when MeshZero is closed, to receive messages and relay for "
+                                       "the mesh. While it is on, other LoRa apps can't use the cap.",
+                                       {"Off", "On"}, [m](int c) { m->set_background(c == 1); }));
+              });
+        header("MeshZero");
         entry("Sounds", ui::sounds_name(ui::sounds()),
               "Which new messages make a sound while MeshZero is open. A message sent with an alert bell rings "
               "louder and longer, also in a muted chat, unless sounds are off. M on a chat in Chats mutes it. How "
@@ -1990,7 +1999,6 @@ public:
                                           if (i >= 0 && i <= 2) ui::set_sounds(static_cast<ui::Sounds>(i));
                                       }));
               });
-        header("Appearance");
         entry("Accent color", ui::accents()[ui::accent_index()].name, "",
               [a]() { a->push(std::make_unique<AccentScreen>(*a)); });
         entry("Units", ui::imperial() ? "Imperial" : "Metric",
@@ -2019,8 +2027,44 @@ public:
                   "the device every way.",
                   [a]() { a->push(make_compass_calibration(*a)); });
         }
-        header("Maintenance");
+        entry("Map downloads", tiles::downloads() ? "on" : "off",
+              "The street and topographic maps are made of small pictures. With this on, the ones you look at are "
+              "downloaded from openstreetmap.org, opentopomap.org or the USGS, which tells them roughly where you "
+              "are looking, and kept for next time. Off, only maps already on the device are shown.",
+              [a]() {
+                  const bool on = tiles::downloads();
+                  a->push(make_confirm(*a, "Map downloads",
+                                       std::string(on ? "Missing map pictures are downloaded when you look at a map."
+                                                      : "Map downloads are turned off.") +
+                                           "\n\nMaps are kept in " + tiles::dir() + ".",
+                                       {"Back", on ? "Turn off map downloads" : "Turn on map downloads"},
+                                       [on](int c) {
+                                           if (c == 1) tiles::set_downloads(!on);
+                                       }));
+              });
+        const std::string newer = update::available();
+        entry("Updates",
+              !newer.empty() ? newer + " available" : !update::enabled() ? "off" : update::checked() ? "up to date" : "",
+              "Shows your MeshZero version. When it opens, MeshZero checks GitHub for a newer release, at most once "
+              "an hour, and tells you. It never installs anything; the check can be turned off.",
+              [a, newer]() {
+                  const bool on    = update::enabled();
+                  std::string text = "This is MeshZero " MESHZERO_VERSION ".";
+                  if (!newer.empty()) {
+                      text += " Version " + newer + " is available: update from the store, or get the package from "
+                              "github.com/s0liton/MeshZero/releases.";
+                  }
+                  if (!on) text += "\n\nUpdate checks are turned off.";
+                  a->push(make_confirm(*a, "Updates", text,
+                                       {"Back", on ? "Turn off update checks" : "Turn on update checks"},
+                                       [on](int c) {
+                                           if (c == 1) update::set_enabled(!on);
+                                       }));
+              });
+        entry("Help", "", "",
+              [a]() { a->push(make_help(*a)); });
         if (have) {
+            header("Maintenance");
             // Plain actions like this one need no explanation; ? does nothing on them.
             entry("Restart radio", "", "",
                   [a, m]() {
@@ -2069,42 +2113,6 @@ public:
                                            }));
                   });
         }
-        const std::string newer = update::available();
-        entry("Updates",
-              !newer.empty() ? newer + " available" : !update::enabled() ? "off" : update::checked() ? "up to date" : "",
-              "Shows your MeshZero version. When it opens, MeshZero checks GitHub for a newer release, at most once "
-              "an hour, and tells you. It never installs anything; the check can be turned off.",
-              [a, newer]() {
-                  const bool on    = update::enabled();
-                  std::string text = "This is MeshZero " MESHZERO_VERSION ".";
-                  if (!newer.empty()) {
-                      text += " Version " + newer + " is available: update from the store, or get the package from "
-                              "github.com/s0liton/MeshZero/releases.";
-                  }
-                  if (!on) text += "\n\nUpdate checks are turned off.";
-                  a->push(make_confirm(*a, "Updates", text,
-                                       {"Back", on ? "Turn off update checks" : "Turn on update checks"},
-                                       [on](int c) {
-                                           if (c == 1) update::set_enabled(!on);
-                                       }));
-              });
-        entry("Map downloads", tiles::downloads() ? "on" : "off",
-              "The street and topographic maps are made of small pictures. With this on, the ones you look at are "
-              "downloaded from openstreetmap.org, opentopomap.org or the USGS, which tells them roughly where you "
-              "are looking, and kept for next time. Off, only maps already on the device are shown.",
-              [a]() {
-                  const bool on = tiles::downloads();
-                  a->push(make_confirm(*a, "Map downloads",
-                                       std::string(on ? "Missing map pictures are downloaded when you look at a map."
-                                                      : "Map downloads are turned off.") +
-                                           "\n\nMaps are kept in " + tiles::dir() + ".",
-                                       {"Back", on ? "Turn off map downloads" : "Turn on map downloads"},
-                                       [on](int c) {
-                                           if (c == 1) tiles::set_downloads(!on);
-                                       }));
-              });
-        entry("Help", "", "",
-              [a]() { a->push(make_help(*a)); });
         list_->set_items(items);
     }
 
