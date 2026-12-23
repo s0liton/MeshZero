@@ -155,6 +155,17 @@ comes back into reach. Phones cannot connect to MeshZero over Bluetooth
 meanwhile (Wi-Fi still works). If a radio was reset, choose Forget this radio
 and pick it again.
 
+> [!TIP]
+> The first pairing with a radio can fail: the code page closes before the
+> code is in, and "the link ended while pairing" shows on the Radio page. Linux
+> gives up on a Bluetooth link after less than half a second without an answer,
+> and the radio can go quiet for longer while it works out the pairing, more so
+> while the Cardputer's Wi-Fi, which shares its antenna, is busy. Choose Try
+> again until it pairs; it usually takes a try or two. Setting the radio to a
+> fixed PIN (Bluetooth settings in the phone app) keeps the code the same from
+> one try to the next. Once paired, the radio connects without a code and this
+> no longer matters.
+
 **Over Wi-Fi:** in Setup > Radio set Radio to Wi-Fi radio and type the radio's IP
 address (its screen or the phone app shows it), with `:port` if it is not 4403.
 From a shell: `sudo -u meshzero meshzerod radio wifi 192.168.1.50`. The radio

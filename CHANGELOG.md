@@ -10,6 +10,9 @@ No cap? No problem. MeshZero can now use a Meshtastic radio with Bluetooth or Wi
 - **Korean (#17):** messages, channel names and node names in Hangul are shown instead of question marks. Setup > Keyboard > English + Korean adds two-set Korean typing; Ctrl+Space, or a Korean keyboard's Hangul key, switches while writing.
 - **GPS notice:** turning the GPS on says that a first fix can take a few minutes, and to keep MeshZero open unless it runs in the background.
 
+**Known issues**
+- **First Bluetooth pairing can take a few tries:** Linux drops a Bluetooth link after under half a second of silence, and a radio can go quiet that long while it works out the pairing. If the code page closes before the code is in, choose Try again on the Radio page; a fixed PIN on the radio keeps the code the same between tries. Once paired, the radio reconnects without a code.
+
 **Changed**
 - **Phone pairing over Bluetooth is on request:** choose "Pair a new phone" in Setup > App connection to let a phone pair for two minutes. Until a phone is paired the device is not advertised at all. Pairing "Without a code" now pairs too; the phone only asks you to agree.
 - **Find radios** is on the Radio page from the start, not only after a Bluetooth radio was picked.
